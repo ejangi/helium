@@ -15,6 +15,7 @@ export const csrfGuard: MiddlewareHandler = async (c, next) => {
   const origin = c.req.header("origin");
   if (origin) {
     const requestHost = c.req.header("host") ?? new URL(c.req.url).host;
+    const forwardedHost = c.req.header("x-forwarded-host")?.split(",")[0]?.trim();
     let originHost: string;
     try {
       originHost = new URL(origin).host;
@@ -22,7 +23,7 @@ export const csrfGuard: MiddlewareHandler = async (c, next) => {
       return c.json({ error: "Invalid Origin header" }, 403);
     }
 
-    if (originHost !== requestHost) {
+    if (originHost !== requestHost && originHost !== forwardedHost) {
       return c.json({ error: "Origin mismatch" }, 403);
     }
   }

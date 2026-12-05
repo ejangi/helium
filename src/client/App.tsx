@@ -6,6 +6,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { apiPath } from "@/lib/api";
 import type { AuthStatus } from "../shared/auth.ts";
 
 const INITIAL_AUTH: AuthStatus = {
@@ -22,7 +23,7 @@ export function App() {
 
   const loadStatus = useCallback(async (signal?: AbortSignal) => {
     try {
-      const response = await fetch("/api/auth/status", { signal });
+      const response = await fetch(apiPath("/api/auth/status"), { signal });
       if (!response.ok) {
         throw new Error(`Status check failed (${response.status})`);
       }

@@ -48,22 +48,27 @@ export function readSession(c: Context, key: Buffer): SessionPayload | null {
   }
 }
 
-export function writeSession(c: Context, payload: SessionPayload, key: Buffer): void {
+export function writeSession(
+  c: Context,
+  payload: SessionPayload,
+  key: Buffer,
+  cookiePath = "/api",
+): void {
   const sealed = encryptValue(JSON.stringify(payload), key);
   setCookie(c, SESSION_COOKIE_NAME, sealed, {
     httpOnly: true,
     sameSite: "Strict",
-    path: "/api",
+    path: cookiePath,
     secure: isSecureRequest(c),
     ...(payload.remember ? { maxAge: REMEMBER_MAX_AGE_SECONDS } : {}),
   });
 }
 
-export function clearSession(c: Context): void {
+export function clearSession(c: Context, cookiePath = "/api"): void {
   deleteCookie(c, SESSION_COOKIE_NAME, {
     httpOnly: true,
     sameSite: "Strict",
-    path: "/api",
+    path: cookiePath,
     secure: isSecureRequest(c),
   });
 }

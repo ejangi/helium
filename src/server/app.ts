@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import { normalizeBasePath, withBasePath } from "../shared/basePath.ts";
 import type { HealthResponse } from "../shared/health.ts";
 import { loadOrCreateEncryptionKey } from "./auth/crypto.ts";
 import { clearSession, readSession, toAuthStatus, writeSession } from "./auth/session.ts";
@@ -22,12 +23,13 @@ export interface CreateAppOptions {
 }
 
 export function createApp(config: AppConfig, options: CreateAppOptions = {}): Hono {
-  const app = new Hono();
+  const apiBasePath = withBasePath(normalizeBasePath(config.basePath), "/api");
   const encryptionKey = options.encryptionKey ?? loadOrCreateEncryptionKey(config.cookieKeyPath);
 
-  app.use("/api/*", csrfGuard);
+  const api = new Hono();
+  api.use("/*", csrfGuard);
 
-  app.get("/api/health", (c) => {
+  api.get("/health", (c) => {
     const session = readSession(c, encryptionKey);
     const body: HealthResponse = {
       status: "ok",
@@ -37,12 +39,12 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}): Ho
     return c.json(body);
   });
 
-  app.get("/api/auth/status", (c) => {
+  api.get("/auth/status", (c) => {
     const session = readSession(c, encryptionKey);
     return c.json(toAuthStatus(session));
   });
 
-  app.post("/api/auth/token", async (c) => {
+  api.post("/auth/token", async (c) => {
     let rawBody: unknown;
     try {
       rawBody = await c.req.json();
@@ -81,11 +83,11 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}): Ho
     }
 
     const payload = { mode: "live" as const, token, remember };
-    writeSession(c, payload, encryptionKey);
+    writeSession(c, payload, encryptionKey, apiBasePath);
     return c.json(toAuthStatus(payload));
   });
 
-  app.post("/api/auth/mock", async (c) => {
+  api.post("/auth/mock", async (c) => {
     let rawBody: unknown = {};
     try {
       const text = await c.req.text();
@@ -99,14 +101,16 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}): Ho
     const parsed = mockModeSchema.safeParse(rawBody);
     const remember = parsed.success ? parsed.data.remember : true;
     const payload = { mode: "mock" as const, remember };
-    writeSession(c, payload, encryptionKey);
+    writeSession(c, payload, encryptionKey, apiBasePath);
     return c.json(toAuthStatus(payload));
   });
 
-  app.delete("/api/auth/token", (c) => {
-    clearSession(c);
+  api.delete("/auth/token", (c) => {
+    clearSession(c, apiBasePath);
     return c.json(toAuthStatus(null));
   });
 
+  const app = new Hono();
+  app.route(apiBasePath, api);
   return app;
 }

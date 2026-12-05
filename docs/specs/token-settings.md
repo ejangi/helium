@@ -16,7 +16,7 @@ Let users supply their Up Bank Personal Access Token via a first-run Settings di
 ## API & Security Contract
 
 - `GET /api/auth/status` → `{ configured, mode, remember }` (never returns the token)
-- `POST /api/auth/token` `{ token, remember }` → verifies via `GET /util/ping`, encrypts `{ mode: "live", token, remember }` with AES-256-GCM, sets `helium_up_session` cookie (`HttpOnly; SameSite=Strict; Path=/api`; `Secure` on HTTPS; `Max-Age=2592000` only if `remember: true`)
+- `POST /api/auth/token` `{ token, remember }` → verifies via `GET /util/ping`, encrypts `{ mode: "live", token, remember }` with AES-256-GCM, sets `helium_up_session` cookie (`HttpOnly; SameSite=Strict; Path=<BASE_PATH>/api`; `Secure` on HTTPS; `Max-Age=2592000` only if `remember: true`)
 - `POST /api/auth/mock` `{ remember? }` → sets encrypted `{ mode: "mock", remember }` cookie
 - `DELETE /api/auth/token` → clears `helium_up_session` cookie
 - Encryption key: auto-generated 32-byte key stored with mode `0600` at `HELIUM_COOKIE_KEY_PATH` (`/data/cookie.key` in Docker volume `helium_data`), ephemeral in-memory key in tests.

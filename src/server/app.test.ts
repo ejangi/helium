@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.ts";
 import { generateEncryptionKey } from "./auth/crypto.ts";
 import { SESSION_COOKIE_NAME } from "./auth/session.ts";
+import { loadConfig } from "./config.ts";
 
 function extractCookiePair(setCookieHeader: string | null): string {
   if (!setCookieHeader) {
@@ -13,6 +14,7 @@ function extractCookiePair(setCookieHeader: string | null): string {
 describe("auth & health endpoints", () => {
   const baseConfig = {
     port: 3001,
+    basePath: "",
     upApiBaseUrl: "http://127.0.0.1:9999/api/v1",
     cookieKeyPath: "/tmp/unused-in-test.key",
   };
@@ -207,5 +209,73 @@ describe("auth & health endpoints", () => {
       mode: null,
       remember: false,
     });
+  });
+
+  it("mounts API routes and scopes session cookies under configured BASE_PATH", async () => {
+    const config = loadConfig({
+      NODE_ENV: "test",
+      HELIUM_TEST_MODE: "true",
+      BASE_PATH: "up/",
+      UP_API_BASE_URL: "http://127.0.0.1:9999/api/v1",
+    });
+    expect(config.basePath).toBe("/up");
+
+    const pingFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ meta: { id: "user-1", statusEmoji: "⚡" } }), {
+          status: 200,
+        }),
+    );
+    const app = createApp(config, {
+      encryptionKey: generateEncryptionKey(),
+      fetchImpl: pingFetch as unknown as typeof fetch,
+    });
+
+    const unprefixed = await app.request("/api/health");
+    expect(unprefixed.status).toBe(404);
+
+    const tokenRes = await app.request("http://127.0.0.1:5173/up/api/auth/token", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Host: "helium.example.ts.net",
+        Origin: "https://helium.example.ts.net",
+        "X-Forwarded-Proto": "https",
+      },
+      body: JSON.stringify({ token: "mock-tailscale-token", remember: false }),
+    });
+    expect(tokenRes.status).toBe(200);
+
+    const setCookie = tokenRes.headers.get("set-cookie");
+    expect(setCookie).toContain("Path=/up/api");
+    expect(setCookie).toContain("Secure");
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Strict");
+
+    const cookieHeader = extractCookiePair(setCookie);
+    const statusRes = await app.request("/up/api/auth/status", {
+      headers: { Cookie: cookieHeader },
+    });
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toEqual({
+      configured: true,
+      mode: "live",
+      remember: false,
+    });
+
+    const delRes = await app.request("http://127.0.0.1:5173/up/api/auth/token", {
+      method: "DELETE",
+      headers: {
+        Host: "127.0.0.1:5173",
+        "X-Forwarded-Host": "helium.example.ts.net",
+        "X-Forwarded-Proto": "https",
+        Origin: "https://helium.example.ts.net",
+      },
+    });
+    expect(delRes.status).toBe(200);
+    const clearedCookie = delRes.headers.get("set-cookie");
+    expect(clearedCookie).toContain("Path=/up/api");
+    expect(clearedCookie).toContain("Max-Age=0");
+    expect(clearedCookie).toContain("Secure");
   });
 });

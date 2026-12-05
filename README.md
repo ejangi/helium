@@ -21,10 +21,27 @@ Open `http://localhost:5173`. On first start, the **Settings dialog** opens auto
 
 ### How Your Token Is Stored
 
-Helium never stores your token in `localStorage`, `sessionStorage`, or `.env`. When you connect, the local Hono server verifies the token via `GET /util/ping`, encrypts it with **AES-256-GCM** using a server-only key in a Docker volume (`helium_data`), and sets an **`HttpOnly; SameSite=Strict`** cookie scoped to `/api`.
+Helium never stores your token in `localStorage`, `sessionStorage`, or `.env`. When you connect, the local Hono server verifies the token via `GET /util/ping`, encrypts it with **AES-256-GCM** using a server-only key in a Docker volume (`helium_data`), and sets an **`HttpOnly; SameSite=Strict`** cookie scoped to `<BASE_PATH>/api` (`/api` by default).
 
 - **Remember off (default):** Session-only cookie cleared when you close your browser.
 - **Remember on:** Encrypted `HttpOnly` cookie valid for 30 days (or until you click **Disconnect**).
+
+## Serving From a Sub-directory (e.g. Tailscale Serve)
+
+Set `BASE_PATH` in `.env` or inline when starting Docker Compose:
+
+```bash
+BASE_PATH=/up docker compose up
+```
+
+Then expose it with Tailscale Serve (either preserving or stripping the prefix works):
+
+```bash
+tailscale serve --bg --set-path /up http://127.0.0.1:5173/up
+```
+
+- Tailscale MagicDNS hostnames (`*.ts.net`) are allowed automatically. Set `ALLOWED_HOSTS` (comma-separated, or `*`) for additional custom domains.
+- API routes and the encrypted session cookie are automatically scoped to `<BASE_PATH>/api` (e.g. `/up/api`), with `Secure` enabled behind HTTPS proxies.
 
 ## Development Commands
 

@@ -5,7 +5,7 @@
 - **Language:** TypeScript 7 (`tsc --noEmit` for typechecking)
 - **Runtime:** Node 24 + `pnpm`, containerized via Docker Compose (`node:24-slim`)
 - **Server (BFF):** Hono (`src/server/`) on port `3001`
-- **Client:** React 19 + Vite 8 + Tailwind CSS v4 + shadcn/ui (Base UI, Lucide) (`src/client/`) on port `5173` (proxies `/api/*` to `:3001` with `changeOrigin: false`)
+- **Client:** React 19 + Vite 8 + Tailwind CSS v4 + shadcn/ui (Base UI, Lucide) (`src/client/`) on port `5173` (proxies `<BASE_PATH>/api/*` to `:3001` with `changeOrigin: false`, supports optional `BASE_PATH` sub-directory hosting and `ALLOWED_HOSTS` with `*.ts.net` allowed by default)
 - **Tooling:** Biome (lint + format), Vitest + Testing Library + happy-dom (tests), Zod (validation)
 
 ## Directory Layout
@@ -25,7 +25,7 @@ docs/
 
 ## Token Boundary
 
-Users supply their Up Personal Access Token via the first-run Settings dialog (`POST /api/auth/token`). Hono verifies it against `GET /util/ping`, encrypts it with AES-256-GCM using a server-only key in the `helium_data` Docker volume (`/data/cookie.key`), and stores the ciphertext in a `HttpOnly; SameSite=Strict; Path=/api` cookie. Browser JavaScript can never read the token again; the server decrypts it per request and never returns it in responses, logs, or errors.
+Users supply their Up Personal Access Token via the first-run Settings dialog (`POST <BASE_PATH>/api/auth/token`). Hono verifies it against `GET /util/ping`, encrypts it with AES-256-GCM using a server-only key in the `helium_data` Docker volume (`/data/cookie.key`), and stores the ciphertext in a `HttpOnly; SameSite=Strict; Path=<BASE_PATH>/api` cookie. Browser JavaScript can never read the token again; the server decrypts it per request and never returns it in responses, logs, or errors.
 
 ## Tooling Notes
 

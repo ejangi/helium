@@ -14,6 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { apiPath } from "@/lib/api";
 import type { AuthStatus } from "../../shared/auth.ts";
 
 export interface SettingsDialogProps {
@@ -60,7 +61,7 @@ export function SettingsDialog({
     setError(null);
 
     try {
-      const response = await fetch("/api/auth/token", {
+      const response = await fetch(apiPath("/api/auth/token"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: trimmed, remember }),
@@ -87,7 +88,7 @@ export function SettingsDialog({
     setError(null);
 
     try {
-      const response = await fetch("/api/auth/mock", {
+      const response = await fetch(apiPath("/api/auth/mock"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ remember: true }),
@@ -114,7 +115,7 @@ export function SettingsDialog({
     setError(null);
 
     try {
-      const response = await fetch("/api/auth/token", { method: "DELETE" });
+      const response = await fetch(apiPath("/api/auth/token"), { method: "DELETE" });
       const data = (await response.json()) as AuthStatus;
       resetSensitiveFields();
       onAuthChange(data);
