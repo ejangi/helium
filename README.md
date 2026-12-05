@@ -1,6 +1,12 @@
-# Helium
+<p align="center">
+  <img src="public/favicon.svg" alt="Helium" width="80" height="80" />
+</p>
 
-Web interface for the [Up Bank API](https://developer.up.com.au/), built with TypeScript 7.
+<h1 align="center">Helium</h1>
+
+<p align="center">
+  Web interface for the <a href="https://developer.up.com.au/">Up Bank API</a>, built with TypeScript 7.
+</p>
 
 ## Prerequisites
 
