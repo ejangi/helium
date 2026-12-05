@@ -72,6 +72,103 @@ describe("UpClient safety guards", () => {
     expect(call[0]).toBe("http://127.0.0.1:9999/api/v1/util/ping");
     expect(new Headers(call[1].headers).get("Authorization")).toBe("Bearer test-token-not-real");
   });
+
+  it("auto-paginates GET /accounts and maps JSON:API resources", async () => {
+    const fakeFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                type: "accounts",
+                id: "acc-1",
+                attributes: {
+                  displayName: "Spending",
+                  accountType: "TRANSACTIONAL",
+                  ownershipType: "INDIVIDUAL",
+                  balance: { currencyCode: "AUD", value: "120.50", valueInBaseUnits: 12050 },
+                  createdAt: "2023-01-01T00:00:00+10:00",
+                },
+              },
+            ],
+            links: {
+              next: "http://127.0.0.1:9999/api/v1/accounts?page%5Bafter%5D=cursor-2",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                type: "accounts",
+                id: "acc-2",
+                attributes: {
+                  displayName: "Holiday",
+                  accountType: "SAVER",
+                  ownershipType: "JOINT",
+                  balance: { currencyCode: "AUD", value: "500.00", valueInBaseUnits: 50000 },
+                  createdAt: "2024-02-01T00:00:00+10:00",
+                },
+              },
+            ],
+            links: { next: null },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = new UpClient({
+      baseUrl: "http://127.0.0.1:9999/api/v1",
+      token: "test-token-not-real",
+      fetchImpl: fakeFetch as unknown as typeof fetch,
+    });
+
+    const accounts = await client.listAccounts();
+    expect(accounts).toEqual([
+      {
+        id: "acc-1",
+        displayName: "Spending",
+        accountType: "TRANSACTIONAL",
+        ownershipType: "INDIVIDUAL",
+        balance: { currencyCode: "AUD", value: "120.50", valueInBaseUnits: 12050 },
+        createdAt: "2023-01-01T00:00:00+10:00",
+      },
+      {
+        id: "acc-2",
+        displayName: "Holiday",
+        accountType: "SAVER",
+        ownershipType: "JOINT",
+        balance: { currencyCode: "AUD", value: "500.00", valueInBaseUnits: 50000 },
+        createdAt: "2024-02-01T00:00:00+10:00",
+      },
+    ]);
+    expect(fakeFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects cross-origin pagination URLs in listAccounts", async () => {
+    const fakeFetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: [],
+          links: { next: "https://evil.example/api/v1/accounts?page=2" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const client = new UpClient({
+      baseUrl: "http://127.0.0.1:9999/api/v1",
+      token: "test-token-not-real",
+      fetchImpl: fakeFetch as unknown as typeof fetch,
+    });
+
+    await expect(client.listAccounts()).rejects.toThrow("cross-origin pagination URL");
+    expect(fakeFetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("config safety guards", () => {

@@ -279,3 +279,128 @@ describe("auth & health endpoints", () => {
     expect(clearedCookie).toContain("Secure");
   });
 });
+
+describe("accounts endpoint", () => {
+  const baseConfig = {
+    port: 3001,
+    basePath: "",
+    upApiBaseUrl: "http://127.0.0.1:9999/api/v1",
+    cookieKeyPath: "/tmp/unused-in-test.key",
+  };
+
+  it("returns 401 when unconfigured", async () => {
+    const app = createApp(baseConfig, { encryptionKey: generateEncryptionKey() });
+
+    const res = await app.request("/api/accounts");
+    expect(res.status).toBe(401);
+  });
+
+  it("returns demo accounts covering Up, 2Up, Home Loan, and Savers in mock mode", async () => {
+    const app = createApp(baseConfig, { encryptionKey: generateEncryptionKey() });
+
+    const mockRes = await app.request("/api/auth/mock", { method: "POST" });
+    const cookieHeader = extractCookiePair(mockRes.headers.get("set-cookie"));
+
+    const res = await app.request("/api/accounts", {
+      headers: { Cookie: cookieHeader },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      accounts: Array<{ accountType: string; ownershipType: string }>;
+      fetchedAt: string;
+    };
+
+    expect(body.fetchedAt).toBeTruthy();
+    expect(
+      body.accounts.some(
+        (a) => a.accountType === "TRANSACTIONAL" && a.ownershipType === "INDIVIDUAL",
+      ),
+    ).toBe(true);
+    expect(
+      body.accounts.some((a) => a.accountType === "TRANSACTIONAL" && a.ownershipType === "JOINT"),
+    ).toBe(true);
+    expect(body.accounts.some((a) => a.accountType === "HOME_LOAN")).toBe(true);
+    expect(body.accounts.some((a) => a.accountType === "SAVER")).toBe(true);
+  });
+
+  it("fetches and maps accounts from Up API in live mode", async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ meta: { id: "user-1", statusEmoji: "⚡" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                type: "accounts",
+                id: "live-1",
+                attributes: {
+                  displayName: "Spending",
+                  accountType: "TRANSACTIONAL",
+                  ownershipType: "INDIVIDUAL",
+                  balance: { currencyCode: "AUD", value: "950.25", valueInBaseUnits: 95025 },
+                  createdAt: "2022-01-01T00:00:00+10:00",
+                },
+              },
+            ],
+            links: { next: null },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const app = createApp(baseConfig, {
+      encryptionKey: generateEncryptionKey(),
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    const authRes = await app.request("/api/auth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "mock-live-token", remember: false }),
+    });
+    const cookieHeader = extractCookiePair(authRes.headers.get("set-cookie"));
+
+    const res = await app.request("/api/accounts", {
+      headers: { Cookie: cookieHeader },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { accounts: Array<{ id: string; displayName: string }> };
+    expect(body.accounts).toHaveLength(1);
+    expect(body.accounts[0]?.id).toBe("live-1");
+    expect(body.accounts[0]?.displayName).toBe("Spending");
+  });
+
+  it("returns 401 when Up API rejects an expired live token", async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ meta: { id: "user-1", statusEmoji: "⚡" } }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401 }));
+
+    const app = createApp(baseConfig, {
+      encryptionKey: generateEncryptionKey(),
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+
+    const authRes = await app.request("/api/auth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "mock-expired-token", remember: false }),
+    });
+    const cookieHeader = extractCookiePair(authRes.headers.get("set-cookie"));
+
+    const res = await app.request("/api/accounts", {
+      headers: { Cookie: cookieHeader },
+    });
+    expect(res.status).toBe(401);
+  });
+});

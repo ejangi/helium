@@ -5,6 +5,7 @@ Store one concise spec per feature here (`docs/specs/<feature>.md`). Keep specs 
 ## Specs
 
 - `docs/specs/token-settings.md` — first-run Settings dialog, AES-256-GCM encrypted `HttpOnly` cookie session, and demo mode
+- `docs/specs/accounts.md` — grouped accounts list (Up, 2Up, Home Loan, Savers), balance summary, and auto-paginated `/api/accounts` endpoint
 
 ## Suggested Structure
 

@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import type { AccountsResponse } from "../shared/accounts.ts";
 import { normalizeBasePath, withBasePath } from "../shared/basePath.ts";
 import type { HealthResponse } from "../shared/health.ts";
 import { loadOrCreateEncryptionKey } from "./auth/crypto.ts";
@@ -7,6 +8,7 @@ import { clearSession, readSession, toAuthStatus, writeSession } from "./auth/se
 import { type AppConfig, redactUpTokens } from "./config.ts";
 import { csrfGuard } from "./middleware/csrf.ts";
 import { LiveApiBlockedError, UpApiError, UpClient } from "./up/client.ts";
+import { MOCK_ACCOUNTS } from "./up/mockData.ts";
 
 const saveTokenSchema = z.object({
   token: z.string().trim().min(1, "Personal access token is required"),
@@ -108,6 +110,47 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}): Ho
   api.delete("/auth/token", (c) => {
     clearSession(c, apiBasePath);
     return c.json(toAuthStatus(null));
+  });
+
+  api.get("/accounts", async (c) => {
+    const session = readSession(c, encryptionKey);
+    if (!session) {
+      return c.json({ error: "Not connected to Up Bank." }, 401);
+    }
+
+    if (session.mode === "mock") {
+      const body: AccountsResponse = {
+        accounts: [...MOCK_ACCOUNTS],
+        fetchedAt: new Date().toISOString(),
+      };
+      return c.json(body);
+    }
+
+    const upClient = new UpClient({
+      baseUrl: config.upApiBaseUrl,
+      token: session.token,
+      fetchImpl: options.fetchImpl,
+    });
+
+    try {
+      const accounts = await upClient.listAccounts();
+      const body: AccountsResponse = {
+        accounts,
+        fetchedAt: new Date().toISOString(),
+      };
+      return c.json(body);
+    } catch (error) {
+      if (error instanceof LiveApiBlockedError) {
+        return c.json({ error: error.message }, 403);
+      }
+      if (error instanceof UpApiError) {
+        if (error.status === 401 || error.status === 403) {
+          return c.json({ error: "Up rejected your token. Open Settings to reconnect." }, 401);
+        }
+        return c.json({ error: redactUpTokens(error.message) }, 502);
+      }
+      return c.json({ error: "Unable to load accounts from the Up Bank API." }, 502);
+    }
   });
 
   const app = new Hono();
