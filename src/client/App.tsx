@@ -1,36 +1,52 @@
-import { useEffect, useState } from "react";
+import { Settings } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { HeliumLogo } from "@/components/HeliumLogo";
+import { SettingsDialog } from "@/components/SettingsDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import type { HealthResponse } from "../shared/health.ts";
+import type { AuthStatus } from "../shared/auth.ts";
+
+const INITIAL_AUTH: AuthStatus = {
+  configured: false,
+  mode: null,
+  remember: false,
+};
 
 export function App() {
-  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>(INITIAL_AUTH);
+  const [loaded, setLoaded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const loadStatus = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetch("/api/auth/status", { signal });
+      if (!response.ok) {
+        throw new Error(`Status check failed (${response.status})`);
+      }
+      const data = (await response.json()) as AuthStatus;
+      setAuthStatus(data);
+      setError(null);
+      if (!data.configured) {
+        setSettingsOpen(true);
+      }
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Unable to reach Helium API");
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-
-    fetch("/api/health", { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(`Health check failed (${response.status})`);
-        }
-        return (await response.json()) as HealthResponse;
-      })
-      .then((data) => {
-        setHealth(data);
-      })
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          return;
-        }
-        setError(err instanceof Error ? err.message : "Unable to reach Helium API");
-      });
-
+    void loadStatus(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [loadStatus]);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center gap-6 px-6 py-16">
@@ -46,45 +62,78 @@ export function App() {
             </p>
           </div>
         </div>
-        <ThemeToggle />
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Connection settings"
+            title="Connection settings"
+          >
+            <Settings className="size-4" />
+          </Button>
+          <ThemeToggle />
+        </div>
       </header>
 
       <Card>
         <CardHeader>
-          <CardTitle>Server Status</CardTitle>
-          <CardDescription>Backend connection and Up API safety mode</CardDescription>
+          <CardTitle>Connection Status</CardTitle>
+          <CardDescription>Encrypted HttpOnly session and Up API mode</CardDescription>
         </CardHeader>
         <CardContent>
           {error ? (
             <p className="text-sm text-destructive" role="alert">
               {error}
             </p>
-          ) : health ? (
+          ) : loaded ? (
             <dl className="grid grid-cols-3 gap-4 text-sm">
               <div className="space-y-1">
-                <dt className="text-muted-foreground">API</dt>
+                <dt className="text-muted-foreground">Status</dt>
                 <dd>
-                  <Badge className="bg-accent text-accent-foreground">{health.status}</Badge>
-                </dd>
-              </div>
-              <div className="space-y-1">
-                <dt className="text-muted-foreground">Up API Mode</dt>
-                <dd>
-                  <Badge variant={health.upApiMode === "live" ? "default" : "secondary"}>
-                    {health.upApiMode}
+                  <Badge
+                    className={
+                      authStatus.configured
+                        ? "bg-accent text-accent-foreground"
+                        : "bg-secondary text-secondary-foreground"
+                    }
+                  >
+                    {authStatus.configured ? "connected" : "setup needed"}
                   </Badge>
                 </dd>
               </div>
               <div className="space-y-1">
-                <dt className="text-muted-foreground">Token</dt>
-                <dd className="font-medium">{health.tokenConfigured ? "Configured" : "Not set"}</dd>
+                <dt className="text-muted-foreground">Mode</dt>
+                <dd>
+                  <Badge variant={authStatus.mode === "live" ? "default" : "secondary"}>
+                    {authStatus.mode ?? "unconfigured"}
+                  </Badge>
+                </dd>
+              </div>
+              <div className="space-y-1">
+                <dt className="text-muted-foreground">Session</dt>
+                <dd className="font-medium">
+                  {!authStatus.configured
+                    ? "None"
+                    : authStatus.remember
+                      ? "30-day cookie"
+                      : "Session only"}
+                </dd>
               </div>
             </dl>
           ) : (
-            <p className="text-sm text-muted-foreground">Connecting to API...</p>
+            <p className="text-sm text-muted-foreground">Checking connection...</p>
           )}
         </CardContent>
       </Card>
+
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        authStatus={authStatus}
+        onAuthChange={setAuthStatus}
+      />
     </main>
   );
 }

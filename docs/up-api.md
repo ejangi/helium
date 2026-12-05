@@ -20,5 +20,5 @@ Up Bank API v1 does **not** expose endpoints to initiate transfers or payments b
 
 ## Token Handling
 
-- Supplied locally via gitignored `.env` (`UP_API_MODE=live`, `UP_API_TOKEN=...`).
-- Server-only; redact any `up:*` token substrings before logging or surfacing errors.
+- Supplied via the in-app Settings dialog (`docs/specs/token-settings.md`), verified via `GET /util/ping`, and stored in an AES-256-GCM encrypted `HttpOnly; SameSite=Strict` cookie.
+- Never stored in `.env`, `localStorage`, or `sessionStorage`; redact any `up:*` token substrings before logging or surfacing errors.

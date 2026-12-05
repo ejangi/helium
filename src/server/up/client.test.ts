@@ -75,21 +75,10 @@ describe("UpClient safety guards", () => {
 });
 
 describe("config safety guards", () => {
-  it("forbids live mode in test runtime", () => {
+  it("forbids real Up tokens in test runtime env", () => {
     expect(() =>
       loadConfig({
         NODE_ENV: "test",
-        UP_API_MODE: "live",
-        UP_API_TOKEN: "test-token-not-real",
-      }),
-    ).toThrow("UP_API_MODE=live is forbidden in test runtime");
-  });
-
-  it("forbids real Up tokens in test runtime", () => {
-    expect(() =>
-      loadConfig({
-        NODE_ENV: "test",
-        UP_API_MODE: "mock",
         UP_API_TOKEN: "up:yeah:real-looking-token",
       }),
     ).toThrow("Real Up personal access tokens are forbidden in test runtime");

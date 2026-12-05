@@ -16,8 +16,9 @@ Helium is a TypeScript 7 web app (React + Vite client, Hono Node server) for the
 
 ## Up API & Testing Safety (Non-Negotiable)
 
-- Never commit `.env` or real tokens (`up:*`). Never pass tokens to client code, logs, error messages, or test fixtures.
-- Tests must **never** hit `api.up.com.au` or load `.env`. Always run checks via `docker compose run --rm test ...` (`network_mode: none`, scrubbed env).
+- Never commit `.env` or real tokens (`up:*`). Never store tokens in `localStorage`, `sessionStorage`, React state after submission, logs, error messages, or test fixtures.
+- User tokens are supplied via the Settings dialog and stored exclusively in an AES-256-GCM encrypted `HttpOnly; SameSite=Strict` cookie (`src/server/auth/`).
+- Tests must **never** hit `api.up.com.au` or mount `/data`. Always run checks via `docker compose run --rm test ...` (`network_mode: none`, scrubbed env, ephemeral crypto key).
 - Route all Up API HTTP calls through `src/server/up/client.ts` so test/live guards and token redaction always run.
 - Up API v1 does not currently support programmatic money transfers; see `docs/up-api.md`.
 

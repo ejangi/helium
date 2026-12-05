@@ -12,8 +12,6 @@ serve(
     hostname: "0.0.0.0",
   },
   (info) => {
-    console.log(
-      `Helium API listening on http://${info.address}:${info.port} (mode: ${config.upApiMode})`,
-    );
+    console.log(`Helium API listening on http://${info.address}:${info.port}`);
   },
 );

@@ -35,7 +35,6 @@ function guardedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Res
 
 function scrubTestEnv(): void {
   process.env.HELIUM_TEST_MODE = "true";
-  process.env.UP_API_MODE = "mock";
   if (looksLikeRealUpToken(process.env.UP_API_TOKEN ?? "")) {
     process.env.UP_API_TOKEN = "test-token-not-real";
   }
@@ -50,6 +49,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
+  if (typeof document !== "undefined") {
+    cleanup();
+  }
   globalThis.fetch = guardedFetch;
 });

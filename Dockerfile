@@ -3,7 +3,7 @@ FROM node:24-slim
 RUN npm install -g pnpm@12.23.0
 
 WORKDIR /app
-RUN chown node:node /app
+RUN mkdir -p /data && chown node:node /app /data
 
 USER node
 

@@ -2,6 +2,12 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+const sharedTestEnv = {
+  NODE_ENV: "test",
+  HELIUM_TEST_MODE: "true",
+  UP_API_BASE_URL: "http://127.0.0.1:0/blocked",
+};
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -10,14 +16,27 @@ export default defineConfig({
     },
   },
   test: {
-    environment: "happy-dom",
-    setupFiles: ["./src/test/setup.ts"],
-    env: {
-      NODE_ENV: "test",
-      HELIUM_TEST_MODE: "true",
-      UP_API_MODE: "mock",
-      UP_API_TOKEN: "test-token-not-real",
-      UP_API_BASE_URL: "http://127.0.0.1:0/blocked",
-    },
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "server",
+          environment: "node",
+          include: ["src/server/**/*.test.ts"],
+          setupFiles: ["./src/test/setup.ts"],
+          env: sharedTestEnv,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "client",
+          environment: "happy-dom",
+          include: ["src/client/**/*.test.{ts,tsx}"],
+          setupFiles: ["./src/test/setup.ts"],
+          env: sharedTestEnv,
+        },
+      },
+    ],
   },
 });
