@@ -1,8 +1,10 @@
-import { KeyRound, RefreshCw, Settings } from "lucide-react";
+import { KeyRound, LogOut, RefreshCw, Settings, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AccountsView } from "@/components/AccountsView";
+import { AuthScreen } from "@/components/AuthScreen";
 import { HeliumLogo } from "@/components/HeliumLogo";
-import { SettingsDialog } from "@/components/SettingsDialog";
+import { RecoveryCodesDialog } from "@/components/RecoveryCodesDialog";
+import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,9 +14,10 @@ import type { Account, AccountsResponse } from "../shared/accounts.ts";
 import type { AuthStatus } from "../shared/auth.ts";
 
 const INITIAL_AUTH: AuthStatus = {
-  configured: false,
-  mode: null,
-  remember: false,
+  authenticated: false,
+  upConfigured: false,
+  recoveryCodesRemaining: 0,
+  needsPasskeySetup: false,
 };
 
 interface AccountsError {
@@ -27,6 +30,8 @@ export function App() {
   const [authLoaded, setAuthLoaded] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("up");
+  const [pendingRecoveryCodes, setPendingRecoveryCodes] = useState<string[] | null>(null);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
@@ -35,16 +40,23 @@ export function App() {
   const [accountsError, setAccountsError] = useState<AccountsError | null>(null);
   const [accountsTrigger, setAccountsTrigger] = useState({ seq: 0, silent: false });
 
+  const openSettings = useCallback((tab: SettingsTab = "up") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
   const loadStatus = useCallback(async (signal?: AbortSignal) => {
     try {
       const response = await fetch(apiPath("/api/auth/status"), { signal });
       if (!response.ok) {
-        throw new Error(`Status check failed (${response.status})`);
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(payload.error ?? `Status check failed (${response.status})`);
       }
       const data = (await response.json()) as AuthStatus;
       setAuthStatus(data);
       setAuthError(null);
-      if (!data.configured) {
+      if (data.authenticated && !data.upConfigured) {
+        setSettingsTab(data.needsPasskeySetup ? "security" : "up");
         setSettingsOpen(true);
       }
     } catch (err: unknown) {
@@ -64,7 +76,7 @@ export function App() {
   }, [loadStatus]);
 
   useEffect(() => {
-    if (!authStatus.configured) {
+    if (!authStatus.authenticated || !authStatus.upConfigured) {
       setAccounts([]);
       setFetchedAt(null);
       setAccountsError(null);
@@ -113,22 +125,92 @@ export function App() {
 
     void loadAccounts();
     return () => controller.abort();
-  }, [authStatus.configured, accountsTrigger]);
+  }, [authStatus.authenticated, authStatus.upConfigured, accountsTrigger]);
+
+  function handleAuthenticated(next: AuthStatus, recoveryCodes?: string[]): void {
+    setAuthStatus(next);
+    setAuthError(null);
+    setAccounts([]);
+    setFetchedAt(null);
+    setAccountsError(null);
+    setAccountsTrigger((prev) => ({ seq: prev.seq + 1, silent: false }));
+
+    if (recoveryCodes && recoveryCodes.length > 0) {
+      setPendingRecoveryCodes(recoveryCodes);
+      return;
+    }
+
+    if (next.authenticated && !next.upConfigured) {
+      openSettings(next.needsPasskeySetup ? "security" : "up");
+    }
+  }
+
+  function handleRecoveryCodesAcknowledged(): void {
+    setPendingRecoveryCodes(null);
+    if (authStatus.authenticated && !authStatus.upConfigured) {
+      openSettings("up");
+    }
+  }
 
   function handleAuthChange(next: AuthStatus): void {
-    const switchingSource =
-      authStatus.mode !== next.mode || authStatus.configured !== next.configured;
-    if (switchingSource) {
+    const tokenChanged = authStatus.upConfigured !== next.upConfigured;
+    if (tokenChanged) {
       setAccounts([]);
       setFetchedAt(null);
     }
     setAccountsError(null);
     setAuthStatus(next);
-    setAccountsTrigger((prev) => ({ seq: prev.seq + 1, silent: !switchingSource }));
+    if (next.authenticated && next.upConfigured) {
+      setAccountsTrigger((prev) => ({ seq: prev.seq + 1, silent: !tokenChanged }));
+    }
+  }
+
+  async function handleSignOut(): Promise<void> {
+    try {
+      await fetch(apiPath("/api/auth/logout"), { method: "POST" });
+    } finally {
+      setSettingsOpen(false);
+      setPendingRecoveryCodes(null);
+      setAccounts([]);
+      setFetchedAt(null);
+      setAccountsError(null);
+      setAuthStatus(INITIAL_AUTH);
+    }
   }
 
   function handleRefresh(): void {
     setAccountsTrigger((prev) => ({ seq: prev.seq + 1, silent: true }));
+  }
+
+  if (authError) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-10">
+        <Card role="alert">
+          <CardHeader>
+            <CardTitle className="text-destructive">Connection Error</CardTitle>
+            <CardDescription>{authError}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button type="button" variant="outline" size="sm" onClick={() => void loadStatus()}>
+              <RefreshCw className="size-3.5" />
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      </main>
+    );
+  }
+
+  if (!authLoaded) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-4xl items-center justify-center px-4">
+        <p className="text-sm text-muted-foreground">Checking session...</p>
+      </main>
+    );
+  }
+
+  if (!authStatus.authenticated) {
+    return <AuthScreen onAuthenticated={handleAuthenticated} />;
   }
 
   const isBusyLoadingAccounts = accountsLoading || accountsRefreshing;
@@ -141,12 +223,9 @@ export function App() {
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-semibold tracking-tight">Helium</h1>
-              {authLoaded && authStatus.configured && (
-                <Badge
-                  variant={authStatus.mode === "live" ? "default" : "secondary"}
-                  className="text-[11px]"
-                >
-                  {authStatus.mode === "live" ? "Live" : "Demo"}
+              {authStatus.upConfigured && (
+                <Badge variant="default" className="text-[11px]">
+                  Connected
                 </Badge>
               )}
             </div>
@@ -155,7 +234,7 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-2">
-          {authStatus.configured && (
+          {authStatus.upConfigured && (
             <Button
               type="button"
               variant="outline"
@@ -172,32 +251,44 @@ export function App() {
             type="button"
             variant="outline"
             size="icon"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Connection settings"
-            title="Connection settings"
+            onClick={() => openSettings("up")}
+            aria-label="Settings"
+            title="Settings"
           >
             <Settings className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => void handleSignOut()}
+            aria-label="Sign out"
+            title="Sign out"
+          >
+            <LogOut className="size-4" />
           </Button>
           <ThemeToggle />
         </div>
       </header>
 
-      {authError ? (
-        <Card role="alert">
-          <CardHeader>
-            <CardTitle className="text-destructive">Connection Error</CardTitle>
-            <CardDescription>{authError}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button type="button" variant="outline" size="sm" onClick={() => void loadStatus()}>
-              <RefreshCw className="size-3.5" />
-              Retry
+      {authStatus.needsPasskeySetup && (
+        <Card className="border-primary/40 bg-primary/5" role="status">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+            <div className="flex items-center gap-2.5">
+              <ShieldAlert className="size-4 shrink-0 text-primary" />
+              <span>
+                You signed in using a one-time recovery code. Register a new passkey now to keep
+                your account accessible.
+              </span>
+            </div>
+            <Button type="button" size="sm" onClick={() => openSettings("security")}>
+              Add Passkey
             </Button>
           </CardContent>
         </Card>
-      ) : !authLoaded ? (
-        <p className="text-sm text-muted-foreground">Checking connection...</p>
-      ) : authStatus.configured ? (
+      )}
+
+      {authStatus.upConfigured ? (
         <AccountsView
           accounts={accounts}
           fetchedAt={fetchedAt}
@@ -205,20 +296,20 @@ export function App() {
           refreshing={accountsRefreshing}
           error={accountsError}
           onRetry={handleRefresh}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => openSettings("up")}
         />
       ) : (
         <Card className="mx-auto my-auto max-w-md">
           <CardHeader>
             <CardTitle>Connect to Up Bank</CardTitle>
             <CardDescription>
-              Add your Up Personal Access Token or explore Helium with demo accounts.
+              Add your Up Personal Access Token in Settings to load your accounts securely.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Button type="button" onClick={() => setSettingsOpen(true)}>
+            <Button type="button" onClick={() => openSettings("up")}>
               <KeyRound className="size-4" />
-              Open Connection Settings
+              Add Personal Access Token
             </Button>
           </CardContent>
         </Card>
@@ -226,9 +317,19 @@ export function App() {
 
       <SettingsDialog
         open={settingsOpen}
+        initialTab={settingsTab}
         onOpenChange={setSettingsOpen}
         authStatus={authStatus}
         onAuthChange={handleAuthChange}
+        onRecoveryCodesGenerated={(codes, remaining) => {
+          setAuthStatus((prev) => ({ ...prev, recoveryCodesRemaining: remaining }));
+          setPendingRecoveryCodes(codes);
+        }}
+      />
+
+      <RecoveryCodesDialog
+        codes={pendingRecoveryCodes}
+        onAcknowledge={handleRecoveryCodesAcknowledged}
       />
     </main>
   );

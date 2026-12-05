@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { normalizeBasePath, resolveAllowedHosts, toViteBase, withBasePath } from "./basePath.ts";
+import {
+  isHostAllowed,
+  normalizeBasePath,
+  resolveAllowedHosts,
+  toViteBase,
+  withBasePath,
+} from "./basePath.ts";
 
 describe("basePath utilities", () => {
   it("normalizes empty and root paths to an empty prefix", () => {
@@ -53,5 +59,16 @@ describe("basePath utilities", () => {
       "home.arpa",
       ".local",
     ]);
+  });
+
+  it("matches allowed hosts including localhost and suffix domains", () => {
+    const allowed = resolveAllowedHosts("bank.example.com");
+    expect(isHostAllowed("localhost", allowed)).toBe(true);
+    expect(isHostAllowed("127.0.0.1", allowed)).toBe(true);
+    expect(isHostAllowed("node.tailnet.ts.net", allowed)).toBe(true);
+    expect(isHostAllowed("bank.example.com", allowed)).toBe(true);
+    expect(isHostAllowed("ts.net", allowed)).toBe(false);
+    expect(isHostAllowed("evil.example", allowed)).toBe(false);
+    expect(isHostAllowed("anything.example", true)).toBe(true);
   });
 });

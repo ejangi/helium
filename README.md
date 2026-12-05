@@ -14,19 +14,19 @@ Start Helium with a single command — no `.env` file required:
 docker compose up --build
 ```
 
-Open `http://localhost:5173`. On first start, the **Settings dialog** opens automatically:
+Open `http://localhost:5173` (or your HTTPS domain). On first visit:
 
-- **Explore safely:** Click **Use Demo Data** to run with local mock data.
-- **Connect your Up Bank account:** Generate a Personal Access Token in the Up app (**Up tab → Data sharing → Personal Access Token**), paste it into the dialog, and click **Verify & Connect**.
+1. **Create Account:** Click **Create Account** to register a passkey (no username or password required). Save the 10 one-time recovery codes shown once after setup.
+2. **Connect your Up Bank account:** Once signed in, the **Settings dialog** opens automatically. Generate a Personal Access Token in the Up app (**Up tab → Data sharing → Personal Access Token**), paste it into the dialog, and click **Verify & Connect**.
 
-### How Your Token Is Stored
+### Security & Storage
 
-Helium never stores your token in `localStorage`, `sessionStorage`, or `.env`. When you connect, the local Hono server verifies the token via `GET /util/ping`, encrypts it with **AES-256-GCM** using a server-only key in a Docker volume (`helium_data`), and sets an **`HttpOnly; SameSite=Strict`** cookie scoped to `<BASE_PATH>/api` (`/api` by default).
+- **Passkeys-only authentication:** WebAuthn passkeys with required user verification, plus 10 one-time recovery codes for account recovery.
+- **Per-user token isolation:** Helium never stores your Up PAT in `.env`, cookies, `localStorage`, or `sessionStorage`. When you connect, the server verifies the token via `GET /util/ping`, derives a per-user 256-bit key via HKDF from `/data/master.key`, encrypts your token with **AES-256-GCM** using your `userId` as AAD, and stores it in `/data/helium.db`. Other users and browser scripts can never access your token.
+- **Opaque sessions:** Sessions use random tokens stored SHA-256 hashed in SQLite and delivered via `HttpOnly; SameSite=Strict` cookies scoped to `<BASE_PATH>/api` (`Secure` over HTTPS).
+- **HTTPS & TLS 1.3:** Plain HTTP is rejected for all non-localhost hosts (`426`). Node enforces `TLSv1.3` minimum on TLS sockets and supports direct TLS 1.3 termination via `TLS_CERT_PATH` and `TLS_KEY_PATH`.
 
-- **Remember off (default):** Session-only cookie cleared when you close your browser.
-- **Remember on:** Encrypted `HttpOnly` cookie valid for 30 days (or until you click **Disconnect**).
-
-## Serving From a Sub-directory (e.g. Tailscale Serve)
+## Serving Over HTTPS / Sub-directory (e.g. Tailscale Serve)
 
 Set `BASE_PATH` in `.env` or inline when starting Docker Compose:
 
@@ -34,18 +34,19 @@ Set `BASE_PATH` in `.env` or inline when starting Docker Compose:
 BASE_PATH=/up docker compose up
 ```
 
-Then expose it with Tailscale Serve (either preserving or stripping the prefix works):
+Then expose it over HTTPS with Tailscale Serve (either preserving or stripping the prefix works):
 
 ```bash
 tailscale serve --bg --set-path /up http://127.0.0.1:5173/up
 ```
 
 - Tailscale MagicDNS hostnames (`*.ts.net`) are allowed automatically. Set `ALLOWED_HOSTS` (comma-separated, or `*`) for additional custom domains.
-- API routes and the encrypted session cookie are automatically scoped to `<BASE_PATH>/api` (e.g. `/up/api`), with `Secure` enabled behind HTTPS proxies.
+- To terminate TLS 1.3 directly in Helium without a reverse proxy, set `TLS_CERT_PATH` and `TLS_KEY_PATH` (and `NODE_ENV=production` to disallow insecure localhost).
+- API routes and session cookies are automatically scoped to `<BASE_PATH>/api` (e.g. `/up/api`), with `Secure` and `Strict-Transport-Security` enabled over HTTPS.
 
 ## Development Commands
 
-All checks run inside the isolated `test` container (`network_mode: none`, ephemeral crypto key, no `/data` volume):
+All checks run inside the isolated `test` container (`network_mode: none`, ephemeral master key, `:memory:` SQLite, no `/data` volume):
 
 ```bash
 docker compose run --rm test pnpm check       # typecheck + lint + tests
@@ -64,7 +65,7 @@ docker compose run --rm app pnpm dlx shadcn@latest add <component>
 
 ## Test Safety
 
-Tests cannot reach `api.up.com.au` or read your real token. The `test` service runs with `network_mode: none`, no `/data` volume, a Vitest fetch guard, and runtime guards inside `UpClient`. See `docs/testing-safety.md` for details.
+Tests cannot reach `api.up.com.au` or read `/data`. The `test` service runs with `network_mode: none`, no `/data` volume, a Vitest fetch guard, `:memory:` SQLite, an ephemeral master key, and runtime guards inside `UpClient`. See `docs/testing-safety.md` for details.
 
 ## Documentation
 

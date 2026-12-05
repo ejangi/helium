@@ -20,5 +20,5 @@ Up Bank API v1 does **not** expose endpoints to initiate transfers or payments b
 
 ## Token Handling
 
-- Supplied via the in-app Settings dialog (`docs/specs/token-settings.md`), verified via `GET /util/ping`, and stored in an AES-256-GCM encrypted `HttpOnly; SameSite=Strict` cookie.
-- Never stored in `.env`, `localStorage`, or `sessionStorage`; redact any `up:*` token substrings before logging or surfacing errors.
+- Supplied by an authenticated user via Settings (`docs/specs/token-settings.md`), verified via `GET /util/ping`, and stored server-side encrypted per user (HKDF + AES-256-GCM with `userId` AAD) in SQLite.
+- Never stored in `.env`, cookies, `localStorage`, or `sessionStorage`; redact any `up:*` token substrings before logging or surfacing errors.

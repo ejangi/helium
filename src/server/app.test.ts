@@ -1,8 +1,15 @@
+import { randomBytes } from "node:crypto";
+import type {
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+} from "@simplewebauthn/server";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.ts";
 import { generateEncryptionKey } from "./auth/crypto.ts";
 import { SESSION_COOKIE_NAME } from "./auth/session.ts";
-import { loadConfig } from "./config.ts";
+import type { WebAuthnService } from "./auth/webauthn.ts";
+import { type AppConfig, loadConfig } from "./config.ts";
+import { AuthStore } from "./db/store.ts";
 
 function extractCookiePair(setCookieHeader: string | null): string {
   if (!setCookieHeader) {
@@ -11,207 +18,570 @@ function extractCookiePair(setCookieHeader: string | null): string {
   return setCookieHeader.split(";")[0] ?? "";
 }
 
-describe("auth & health endpoints", () => {
-  const baseConfig = {
-    port: 3001,
-    basePath: "",
-    upApiBaseUrl: "http://127.0.0.1:9999/api/v1",
-    cookieKeyPath: "/tmp/unused-in-test.key",
+function createFakeWebAuthn(): WebAuthnService {
+  let seq = 0;
+
+  return {
+    async createRegistrationOptions({ rpName, rpId, userId, username }) {
+      seq += 1;
+      return {
+        challenge: `reg-challenge-${seq}`,
+        rp: { name: rpName, id: rpId },
+        user: { id: userId, name: username, displayName: username },
+        pubKeyCredParams: [{ alg: -7, type: "public-key" }],
+      } as PublicKeyCredentialCreationOptionsJSON;
+    },
+
+    async verifyRegistration({ response, expectedChallenge, expectedOrigin, expectedRPID }) {
+      const candidate = response as unknown as {
+        id: string;
+        challenge?: string;
+        fail?: boolean;
+      };
+      if (candidate.fail || candidate.challenge !== expectedChallenge) {
+        return { verified: false };
+      }
+      return {
+        verified: true,
+        registrationInfo: {
+          fmt: "none",
+          aaguid: "00000000-0000-0000-0000-000000000000",
+          credential: {
+            id: candidate.id,
+            publicKey: new Uint8Array(randomBytes(32)),
+            counter: 0,
+            transports: ["internal"],
+          },
+          credentialType: "public-key",
+          attestationObject: new Uint8Array(),
+          userVerified: true,
+          credentialDeviceType: "multiDevice",
+          credentialBackedUp: true,
+          origin: Array.isArray(expectedOrigin) ? (expectedOrigin[0] ?? "") : expectedOrigin,
+          rpID: expectedRPID,
+        },
+      };
+    },
+
+    async createAuthenticationOptions({ rpId, allowCredentials }) {
+      seq += 1;
+      return {
+        challenge: `auth-challenge-${seq}`,
+        rpId,
+        allowCredentials: allowCredentials?.map((c) => ({ id: c.id, type: "public-key" })),
+        userVerification: "required",
+      } as PublicKeyCredentialRequestOptionsJSON;
+    },
+
+    async verifyAuthentication({
+      response,
+      expectedChallenge,
+      expectedOrigin,
+      expectedRPID,
+      passkey,
+    }) {
+      const candidate = response as unknown as {
+        id: string;
+        challenge?: string;
+        fail?: boolean;
+      };
+      if (candidate.fail || candidate.challenge !== expectedChallenge) {
+        return {
+          verified: false,
+          authenticationInfo: {
+            credentialID: passkey.credentialId,
+            newCounter: passkey.counter,
+            userVerified: false,
+            credentialDeviceType: "multiDevice",
+            credentialBackedUp: true,
+            origin: Array.isArray(expectedOrigin) ? (expectedOrigin[0] ?? "") : expectedOrigin,
+            rpID: expectedRPID,
+          },
+        };
+      }
+      return {
+        verified: true,
+        authenticationInfo: {
+          credentialID: passkey.credentialId,
+          newCounter: passkey.counter + 1,
+          userVerified: true,
+          credentialDeviceType: "multiDevice",
+          credentialBackedUp: true,
+          origin: Array.isArray(expectedOrigin) ? (expectedOrigin[0] ?? "") : expectedOrigin,
+          rpID: expectedRPID,
+        },
+      };
+    },
+  };
+}
+
+const baseConfig: AppConfig = {
+  port: 3001,
+  basePath: "",
+  allowedHosts: [".ts.net"],
+  upApiBaseUrl: "http://127.0.0.1:9999/api/v1",
+  masterKeyPath: "/tmp/unused-in-test.key",
+  dbPath: ":memory:",
+  rpName: "Helium",
+  allowInsecureLocalhost: true,
+};
+
+async function registerUser(
+  app: ReturnType<typeof createApp>,
+  credentialId: string,
+  extraHeaders: Record<string, string> = {},
+  basePath = "",
+): Promise<{
+  cookie: string;
+  recoveryCodes: string[];
+  setCookie: string | null;
+}> {
+  const originHeaders = {
+    "Content-Type": "application/json",
+    Origin: "http://localhost:5173",
+    ...extraHeaders,
   };
 
-  it("reports unconfigured status when no session cookie is present", async () => {
-    const app = createApp(baseConfig, { encryptionKey: generateEncryptionKey() });
+  const optRes = await app.request(`http://localhost:5173${basePath}/api/auth/register/options`, {
+    method: "POST",
+    headers: originHeaders,
+  });
+  expect(optRes.status).toBe(200);
+  const { challengeId, options } = (await optRes.json()) as {
+    challengeId: string;
+    options: { challenge: string };
+  };
 
-    const statusRes = await app.request("/api/auth/status");
-    expect(statusRes.status).toBe(200);
-    expect(await statusRes.json()).toEqual({
-      configured: false,
-      mode: null,
-      remember: false,
+  const verifyRes = await app.request(`http://localhost:5173${basePath}/api/auth/register/verify`, {
+    method: "POST",
+    headers: originHeaders,
+    body: JSON.stringify({
+      challengeId,
+      response: { id: credentialId, challenge: options.challenge },
+      remember: true,
+    }),
+  });
+  expect(verifyRes.status).toBe(200);
+  const setCookie = verifyRes.headers.get("set-cookie");
+  const body = (await verifyRes.json()) as {
+    status: { authenticated: boolean };
+    recoveryCodes: string[];
+  };
+  expect(body.status.authenticated).toBe(true);
+
+  return {
+    cookie: extractCookiePair(setCookie),
+    setCookie,
+    recoveryCodes: body.recoveryCodes,
+  };
+}
+
+describe("passkey auth, recovery codes, HTTPS enforcement, and per-user PAT isolation", () => {
+  it("reports unauthenticated status when no session cookie is present and removes demo mode", async () => {
+    const app = createApp(baseConfig, {
+      masterKey: generateEncryptionKey(),
+      webAuthn: createFakeWebAuthn(),
     });
 
-    const healthRes = await app.request("/api/health");
+    const statusRes = await app.request("http://localhost:5173/api/auth/status");
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toEqual({
+      authenticated: false,
+      upConfigured: false,
+      recoveryCodesRemaining: 0,
+      needsPasskeySetup: false,
+    });
+
+    const healthRes = await app.request("http://localhost:5173/api/health");
     expect(await healthRes.json()).toEqual({
       status: "ok",
+      authenticated: false,
       upApiMode: "unconfigured",
       tokenConfigured: false,
     });
+
+    const mockRes = await app.request("http://localhost:5173/api/auth/mock", { method: "POST" });
+    expect(mockRes.status).toBe(404);
   });
 
-  it("verifies token, stores AES-GCM encrypted HttpOnly cookie, and never leaks plaintext", async () => {
-    const token = "mock-verified-secret-token";
-    const pingFetch = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ meta: { id: "user-1", statusEmoji: "⚡" } }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-    );
+  it("enforces HTTPS for non-localhost hosts and sets HSTS on HTTPS requests", async () => {
     const app = createApp(baseConfig, {
-      encryptionKey: generateEncryptionKey(),
-      fetchImpl: pingFetch as unknown as typeof fetch,
+      masterKey: generateEncryptionKey(),
+      webAuthn: createFakeWebAuthn(),
     });
 
-    const res = await app.request("http://localhost:5173/api/auth/token", {
+    const plainRemote = await app.request("http://helium.example.ts.net/api/health");
+    expect(plainRemote.status).toBe(426);
+
+    const httpsRemote = await app.request("http://127.0.0.1:3001/api/health", {
+      headers: {
+        Host: "helium.example.ts.net",
+        "X-Forwarded-Proto": "https",
+      },
+    });
+    expect(httpsRemote.status).toBe(200);
+    expect(httpsRemote.headers.get("strict-transport-security")).toContain("max-age=");
+    expect(httpsRemote.headers.get("cache-control")).toBe("no-store");
+
+    const prodConfig = loadConfig({
+      NODE_ENV: "production",
+      HELIUM_TEST_MODE: "true",
+      UP_API_BASE_URL: "http://127.0.0.1:9999/api/v1",
+    });
+    expect(prodConfig.allowInsecureLocalhost).toBe(false);
+    const prodApp = createApp(prodConfig, {
+      masterKey: generateEncryptionKey(),
+      webAuthn: createFakeWebAuthn(),
+    });
+    const plainLocalhostInProd = await prodApp.request("http://localhost:5173/api/health");
+    expect(plainLocalhostInProd.status).toBe(426);
+  });
+
+  it("registers a user with a passkey without requiring a username, rejects replayed challenges, and signs in", async () => {
+    const app = createApp(baseConfig, {
+      masterKey: generateEncryptionKey(),
+      webAuthn: createFakeWebAuthn(),
+    });
+
+    const { cookie, setCookie, recoveryCodes } = await registerUser(app, "cred-alice-1");
+    expect(recoveryCodes).toHaveLength(10);
+    expect(setCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Strict");
+    expect(setCookie).toContain("Path=/api");
+    expect(setCookie).toContain("Max-Age=2592000");
+
+    // Sign out clears session in DB so cookie no longer authenticates
+    const logoutRes = await app.request("http://localhost:5173/api/auth/logout", {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: "http://localhost:5173" },
+    });
+    expect(logoutRes.status).toBe(200);
+
+    const afterLogout = await app.request("http://localhost:5173/api/auth/status", {
+      headers: { Cookie: cookie },
+    });
+    expect((await afterLogout.json()).authenticated).toBe(false);
+
+    // Passkey login
+    const loginOptRes = await app.request("http://localhost:5173/api/auth/login/options", {
+      method: "POST",
+      headers: { Origin: "http://localhost:5173" },
+    });
+    const { challengeId, options } = (await loginOptRes.json()) as {
+      challengeId: string;
+      options: { challenge: string };
+    };
+
+    const loginVerifyRes = await app.request("http://localhost:5173/api/auth/login/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:5173" },
+      body: JSON.stringify({
+        challengeId,
+        response: { id: "cred-alice-1", challenge: options.challenge },
+        remember: false,
+      }),
+    });
+    expect(loginVerifyRes.status).toBe(200);
+    const loginStatus = (await loginVerifyRes.json()) as { authenticated: boolean };
+    expect(loginStatus.authenticated).toBe(true);
+
+    // Replaying the same challenge fails
+    const replayRes = await app.request("http://localhost:5173/api/auth/login/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:5173" },
+      body: JSON.stringify({
+        challengeId,
+        response: { id: "cred-alice-1", challenge: options.challenge },
+      }),
+    });
+    expect(replayRes.status).toBe(400);
+  });
+
+  it("strictly isolates Up PATs and passkeys between users", async () => {
+    const seenAuthHeaders: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      seenAuthHeaders.push(auth);
+
+      if (url.endsWith("/util/ping")) {
+        return new Response(JSON.stringify({ meta: { id: "ok", statusEmoji: "⚡" } }), {
+          status: 200,
+        });
+      }
+
+      const ownerName = auth.includes("alice") ? "Alice Spending" : "Bob Spending";
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              type: "accounts",
+              id: ownerName,
+              attributes: {
+                displayName: ownerName,
+                accountType: "TRANSACTIONAL",
+                ownershipType: "INDIVIDUAL",
+                balance: { currencyCode: "AUD", value: "100.00", valueInBaseUnits: 10000 },
+                createdAt: "2024-01-01T00:00:00+10:00",
+              },
+            },
+          ],
+          links: { next: null },
+        }),
+        { status: 200 },
+      );
+    });
+
+    const masterKey = generateEncryptionKey();
+    const store = new AuthStore(":memory:");
+    const app = createApp(baseConfig, {
+      masterKey,
+      store,
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      webAuthn: createFakeWebAuthn(),
+    });
+
+    const alice = await registerUser(app, "cred-alice");
+    const bob = await registerUser(app, "cred-bob");
+
+    // Unauthenticated token save is rejected
+    const unauthToken = await app.request("http://localhost:5173/api/auth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:5173" },
+      body: JSON.stringify({ token: "mock-unauth-token" }),
+    });
+    expect(unauthToken.status).toBe(401);
+
+    // Alice saves her PAT; Bob still has no PAT
+    const aliceSave = await app.request("http://localhost:5173/api/auth/token", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Origin: "http://localhost:5173",
+        Cookie: alice.cookie,
       },
-      body: JSON.stringify({ token, remember: false }),
+      body: JSON.stringify({ token: "mock-alice-secret-token" }),
     });
+    expect(aliceSave.status).toBe(200);
+    const aliceSaveRaw = await aliceSave.text();
+    expect(aliceSaveRaw).not.toContain("mock-alice-secret-token");
+    expect(aliceSave.headers.get("set-cookie")).toBeNull();
 
-    expect(res.status).toBe(200);
-    const rawBody = await res.text();
-    expect(rawBody).not.toContain(token);
-    expect(JSON.parse(rawBody)).toEqual({
-      configured: true,
-      mode: "live",
-      remember: false,
+    const bobAccountsBefore = await app.request("http://localhost:5173/api/accounts", {
+      headers: { Cookie: bob.cookie },
     });
+    expect(bobAccountsBefore.status).toBe(409);
 
-    const setCookie = res.headers.get("set-cookie");
-    expect(setCookie).toBeTruthy();
-    expect(setCookie).toContain(`${SESSION_COOKIE_NAME}=v1.`);
-    expect(setCookie).toContain("HttpOnly");
-    expect(setCookie).toContain("SameSite=Strict");
-    expect(setCookie).toContain("Path=/api");
-    expect(setCookie).not.toContain("Max-Age=");
-    expect(setCookie).not.toContain(token);
+    // Bob saves his own PAT
+    const bobSave = await app.request("http://localhost:5173/api/auth/token", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+        Cookie: bob.cookie,
+      },
+      body: JSON.stringify({ token: "mock-bob-secret-token" }),
+    });
+    expect(bobSave.status).toBe(200);
 
-    const cookieHeader = extractCookiePair(setCookie);
-    const statusRes = await app.request("/api/auth/status", {
-      headers: { Cookie: cookieHeader },
+    // Each user receives only their own Up API data
+    const aliceAccounts = await app.request("http://localhost:5173/api/accounts", {
+      headers: { Cookie: alice.cookie },
     });
-    expect(await statusRes.json()).toEqual({
-      configured: true,
-      mode: "live",
-      remember: false,
-    });
+    expect(aliceAccounts.status).toBe(200);
+    expect(
+      ((await aliceAccounts.json()) as { accounts: Array<{ displayName: string }> }).accounts[0]
+        ?.displayName,
+    ).toBe("Alice Spending");
 
-    const healthRes = await app.request("/api/health", {
-      headers: { Cookie: cookieHeader },
+    const bobAccounts = await app.request("http://localhost:5173/api/accounts", {
+      headers: { Cookie: bob.cookie },
     });
-    expect(await healthRes.json()).toEqual({
-      status: "ok",
-      upApiMode: "live",
-      tokenConfigured: true,
+    expect(bobAccounts.status).toBe(200);
+    expect(
+      ((await bobAccounts.json()) as { accounts: Array<{ displayName: string }> }).accounts[0]
+        ?.displayName,
+    ).toBe("Bob Spending");
+
+    // Bob cannot delete Alice's passkey
+    const crossDelete = await app.request("http://localhost:5173/api/auth/passkeys/cred-alice", {
+      method: "DELETE",
+      headers: { Cookie: bob.cookie, Origin: "http://localhost:5173" },
     });
+    expect(crossDelete.status).toBe(404);
+
+    // Disconnecting Bob does not affect Alice
+    const bobDisconnect = await app.request("http://localhost:5173/api/auth/token", {
+      method: "DELETE",
+      headers: { Cookie: bob.cookie, Origin: "http://localhost:5173" },
+    });
+    expect(bobDisconnect.status).toBe(200);
+
+    const bobAfter = await app.request("http://localhost:5173/api/accounts", {
+      headers: { Cookie: bob.cookie },
+    });
+    expect(bobAfter.status).toBe(409);
+
+    const aliceAfter = await app.request("http://localhost:5173/api/accounts", {
+      headers: { Cookie: alice.cookie },
+    });
+    expect(aliceAfter.status).toBe(200);
+    expect(seenAuthHeaders).toContain("Bearer mock-alice-secret-token");
+    expect(seenAuthHeaders).toContain("Bearer mock-bob-secret-token");
   });
 
-  it("sets 30-day Max-Age when remember is true", async () => {
-    const pingFetch = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ meta: { id: "user-1", statusEmoji: "⚡" } }), {
-          status: 200,
-        }),
+  it("supports usernameless one-time recovery codes, session revocation, passkey replacement, and rate limiting", async () => {
+    const app = createApp(baseConfig, {
+      masterKey: generateEncryptionKey(),
+      webAuthn: createFakeWebAuthn(),
+    });
+
+    const { cookie: originalCookie, recoveryCodes } = await registerUser(app, "cred-sam-old");
+    const firstCode = recoveryCodes[0] ?? "";
+
+    // Recover using only the one-time code
+    const recoverRes = await app.request("http://localhost:5173/api/auth/recover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:5173" },
+      body: JSON.stringify({ code: firstCode }),
+    });
+    expect(recoverRes.status).toBe(200);
+    const recoverBody = (await recoverRes.json()) as {
+      authenticated: boolean;
+      recoveryCodesRemaining: number;
+      needsPasskeySetup: boolean;
+    };
+    expect(recoverBody.authenticated).toBe(true);
+    expect(recoverBody.recoveryCodesRemaining).toBe(9);
+    expect(recoverBody.needsPasskeySetup).toBe(true);
+    const recoveryCookie = extractCookiePair(recoverRes.headers.get("set-cookie"));
+
+    // Old session from lost device is revoked
+    const oldSessionRes = await app.request("http://localhost:5173/api/auth/status", {
+      headers: { Cookie: originalCookie },
+    });
+    expect((await oldSessionRes.json()).authenticated).toBe(false);
+
+    // Reusing the consumed recovery code fails
+    const reuseRes = await app.request("http://localhost:5173/api/auth/recover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:5173" },
+      body: JSON.stringify({ code: firstCode }),
+    });
+    expect(reuseRes.status).toBe(401);
+
+    // Cannot delete last passkey
+    const deleteLastRes = await app.request(
+      "http://localhost:5173/api/auth/passkeys/cred-sam-old",
+      {
+        method: "DELETE",
+        headers: { Cookie: recoveryCookie, Origin: "http://localhost:5173" },
+      },
     );
-    const app = createApp(baseConfig, {
-      encryptionKey: generateEncryptionKey(),
-      fetchImpl: pingFetch as unknown as typeof fetch,
-    });
+    expect(deleteLastRes.status).toBe(400);
 
-    const res = await app.request("/api/auth/token", {
+    // Add a replacement passkey (clears needsPasskeySetup)
+    const addOptRes = await app.request("http://localhost:5173/api/auth/passkeys/options", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "mock-remembered-token", remember: true }),
+      headers: { Cookie: recoveryCookie, Origin: "http://localhost:5173" },
     });
+    const { challengeId, options } = (await addOptRes.json()) as {
+      challengeId: string;
+      options: { challenge: string };
+    };
+    const addVerifyRes = await app.request("http://localhost:5173/api/auth/passkeys/verify", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: recoveryCookie,
+        Origin: "http://localhost:5173",
+      },
+      body: JSON.stringify({
+        challengeId,
+        response: { id: "cred-sam-new", challenge: options.challenge },
+        passkeyName: "Replacement Phone",
+      }),
+    });
+    expect(addVerifyRes.status).toBe(200);
+    const addVerifyBody = (await addVerifyRes.json()) as {
+      status: { needsPasskeySetup: boolean };
+    };
+    expect(addVerifyBody.status.needsPasskeySetup).toBe(false);
 
-    expect(res.status).toBe(200);
-    expect(res.headers.get("set-cookie")).toContain("Max-Age=2592000");
+    // Now deleting the old lost passkey succeeds
+    const deleteOldRes = await app.request("http://localhost:5173/api/auth/passkeys/cred-sam-old", {
+      method: "DELETE",
+      headers: { Cookie: recoveryCookie, Origin: "http://localhost:5173" },
+    });
+    expect(deleteOldRes.status).toBe(200);
+
+    // Regenerate recovery codes invalidates old unused codes
+    const regenRes = await app.request("http://localhost:5173/api/auth/recovery-codes/regenerate", {
+      method: "POST",
+      headers: { Cookie: recoveryCookie, Origin: "http://localhost:5173" },
+    });
+    expect(regenRes.status).toBe(200);
+    const regenBody = (await regenRes.json()) as {
+      recoveryCodes: string[];
+      recoveryCodesRemaining: number;
+    };
+    expect(regenBody.recoveryCodes).toHaveLength(10);
+    expect(regenBody.recoveryCodesRemaining).toBe(10);
+
+    // Rate limit kicks in after 5 failed attempts
+    for (let i = 0; i < 4; i += 1) {
+      const bad = await app.request("http://localhost:5173/api/auth/recover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:5173" },
+        body: JSON.stringify({ code: "AAAA-BBBB-CCCC-DDDD" }),
+      });
+      expect(bad.status).toBe(401);
+    }
+    const throttled = await app.request("http://localhost:5173/api/auth/recover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:5173" },
+      body: JSON.stringify({ code: regenBody.recoveryCodes[0] }),
+    });
+    expect(throttled.status).toBe(429);
   });
 
-  it("rejects invalid Up tokens without setting a cookie", async () => {
-    const failFetch = vi.fn(async () => new Response("Unauthorized", { status: 401 }));
-    const app = createApp(baseConfig, {
-      encryptionKey: generateEncryptionKey(),
-      fetchImpl: failFetch as unknown as typeof fetch,
-    });
-
-    const res = await app.request("/api/auth/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "bad-token", remember: false }),
-    });
-
-    expect(res.status).toBe(401);
-    expect(res.headers.get("set-cookie")).toBeNull();
-  });
-
-  it("blocks real Up token format in test runtime", async () => {
+  it("blocks real Up token format in test runtime and enforces CSRF guard", async () => {
     const fetchSpy = vi.fn();
     const app = createApp(baseConfig, {
-      encryptionKey: generateEncryptionKey(),
+      masterKey: generateEncryptionKey(),
       fetchImpl: fetchSpy as unknown as typeof fetch,
+      webAuthn: createFakeWebAuthn(),
     });
 
-    const res = await app.request("/api/auth/token", {
+    const { cookie } = await registerUser(app, "cred-jordan");
+
+    const realTokenRes = await app.request("http://localhost:5173/api/auth/token", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "up:yeah:real-looking-token", remember: false }),
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ token: "up:yeah:real-looking-token" }),
     });
-
-    expect(res.status).toBe(403);
+    expect(realTokenRes.status).toBe(403);
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(res.headers.get("set-cookie")).toBeNull();
-  });
 
-  it("supports switching to demo mode and disconnecting", async () => {
-    const app = createApp(baseConfig, { encryptionKey: generateEncryptionKey() });
-
-    const mockRes = await app.request("/api/auth/mock", { method: "POST" });
-    expect(mockRes.status).toBe(200);
-    expect(await mockRes.json()).toEqual({
-      configured: true,
-      mode: "mock",
-      remember: true,
-    });
-
-    const cookieHeader = extractCookiePair(mockRes.headers.get("set-cookie"));
-    const statusRes = await app.request("/api/auth/status", {
-      headers: { Cookie: cookieHeader },
-    });
-    expect(await statusRes.json()).toEqual({
-      configured: true,
-      mode: "mock",
-      remember: true,
-    });
-
-    const delRes = await app.request("/api/auth/token", { method: "DELETE" });
-    expect(delRes.status).toBe(200);
-    expect(delRes.headers.get("set-cookie")).toContain("Max-Age=0");
-  });
-
-  it("blocks cross-origin and cross-site mutating requests via CSRF guard", async () => {
-    const app = createApp(baseConfig, { encryptionKey: generateEncryptionKey() });
-
-    const badOrigin = await app.request("http://localhost:5173/api/auth/mock", {
+    const badOrigin = await app.request("http://localhost:5173/api/auth/logout", {
       method: "POST",
       headers: { Origin: "https://evil.example" },
     });
     expect(badOrigin.status).toBe(403);
 
-    const crossSite = await app.request("http://localhost:5173/api/auth/mock", {
+    const crossSite = await app.request("http://localhost:5173/api/auth/logout", {
       method: "POST",
       headers: { "Sec-Fetch-Site": "cross-site" },
     });
     expect(crossSite.status).toBe(403);
   });
 
-  it("treats tampered cookies as unconfigured", async () => {
-    const app = createApp(baseConfig, { encryptionKey: generateEncryptionKey() });
-
-    const res = await app.request("/api/auth/status", {
-      headers: { Cookie: `${SESSION_COOKIE_NAME}=v1.tampered.cookie.value` },
-    });
-    expect(await res.json()).toEqual({
-      configured: false,
-      mode: null,
-      remember: false,
-    });
-  });
-
-  it("mounts API routes and scopes session cookies under configured BASE_PATH", async () => {
+  it("mounts API routes and scopes Secure cookies under BASE_PATH behind HTTPS proxy", async () => {
     const config = loadConfig({
       NODE_ENV: "test",
       HELIUM_TEST_MODE: "true",
@@ -220,187 +590,34 @@ describe("auth & health endpoints", () => {
     });
     expect(config.basePath).toBe("/up");
 
-    const pingFetch = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ meta: { id: "user-1", statusEmoji: "⚡" } }), {
-          status: 200,
-        }),
-    );
     const app = createApp(config, {
-      encryptionKey: generateEncryptionKey(),
-      fetchImpl: pingFetch as unknown as typeof fetch,
+      masterKey: generateEncryptionKey(),
+      webAuthn: createFakeWebAuthn(),
     });
 
-    const unprefixed = await app.request("/api/health");
+    const unprefixed = await app.request("http://localhost:5173/api/health");
     expect(unprefixed.status).toBe(404);
 
-    const tokenRes = await app.request("http://127.0.0.1:5173/up/api/auth/token", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Host: "helium.example.ts.net",
-        Origin: "https://helium.example.ts.net",
-        "X-Forwarded-Proto": "https",
-      },
-      body: JSON.stringify({ token: "mock-tailscale-token", remember: false }),
-    });
-    expect(tokenRes.status).toBe(200);
+    const httpsHeaders = {
+      Host: "helium.example.ts.net",
+      Origin: "https://helium.example.ts.net",
+      "X-Forwarded-Proto": "https",
+    };
 
-    const setCookie = tokenRes.headers.get("set-cookie");
+    const { setCookie, cookie } = await registerUser(app, "cred-ts-1", httpsHeaders, "/up");
+
     expect(setCookie).toContain("Path=/up/api");
     expect(setCookie).toContain("Secure");
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie).toContain("SameSite=Strict");
 
-    const cookieHeader = extractCookiePair(setCookie);
-    const statusRes = await app.request("/up/api/auth/status", {
-      headers: { Cookie: cookieHeader },
-    });
-    expect(statusRes.status).toBe(200);
-    expect(await statusRes.json()).toEqual({
-      configured: true,
-      mode: "live",
-      remember: false,
-    });
-
-    const delRes = await app.request("http://127.0.0.1:5173/up/api/auth/token", {
-      method: "DELETE",
+    const statusRes = await app.request("http://127.0.0.1:5173/up/api/auth/status", {
       headers: {
-        Host: "127.0.0.1:5173",
-        "X-Forwarded-Host": "helium.example.ts.net",
-        "X-Forwarded-Proto": "https",
-        Origin: "https://helium.example.ts.net",
+        ...httpsHeaders,
+        Cookie: cookie,
       },
     });
-    expect(delRes.status).toBe(200);
-    const clearedCookie = delRes.headers.get("set-cookie");
-    expect(clearedCookie).toContain("Path=/up/api");
-    expect(clearedCookie).toContain("Max-Age=0");
-    expect(clearedCookie).toContain("Secure");
-  });
-});
-
-describe("accounts endpoint", () => {
-  const baseConfig = {
-    port: 3001,
-    basePath: "",
-    upApiBaseUrl: "http://127.0.0.1:9999/api/v1",
-    cookieKeyPath: "/tmp/unused-in-test.key",
-  };
-
-  it("returns 401 when unconfigured", async () => {
-    const app = createApp(baseConfig, { encryptionKey: generateEncryptionKey() });
-
-    const res = await app.request("/api/accounts");
-    expect(res.status).toBe(401);
-  });
-
-  it("returns demo accounts covering Up, 2Up, Home Loan, and Savers in mock mode", async () => {
-    const app = createApp(baseConfig, { encryptionKey: generateEncryptionKey() });
-
-    const mockRes = await app.request("/api/auth/mock", { method: "POST" });
-    const cookieHeader = extractCookiePair(mockRes.headers.get("set-cookie"));
-
-    const res = await app.request("/api/accounts", {
-      headers: { Cookie: cookieHeader },
-    });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      accounts: Array<{ accountType: string; ownershipType: string }>;
-      fetchedAt: string;
-    };
-
-    expect(body.fetchedAt).toBeTruthy();
-    expect(
-      body.accounts.some(
-        (a) => a.accountType === "TRANSACTIONAL" && a.ownershipType === "INDIVIDUAL",
-      ),
-    ).toBe(true);
-    expect(
-      body.accounts.some((a) => a.accountType === "TRANSACTIONAL" && a.ownershipType === "JOINT"),
-    ).toBe(true);
-    expect(body.accounts.some((a) => a.accountType === "HOME_LOAN")).toBe(true);
-    expect(body.accounts.some((a) => a.accountType === "SAVER")).toBe(true);
-  });
-
-  it("fetches and maps accounts from Up API in live mode", async () => {
-    const mockFetch = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ meta: { id: "user-1", statusEmoji: "⚡" } }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            data: [
-              {
-                type: "accounts",
-                id: "live-1",
-                attributes: {
-                  displayName: "Spending",
-                  accountType: "TRANSACTIONAL",
-                  ownershipType: "INDIVIDUAL",
-                  balance: { currencyCode: "AUD", value: "950.25", valueInBaseUnits: 95025 },
-                  createdAt: "2022-01-01T00:00:00+10:00",
-                },
-              },
-            ],
-            links: { next: null },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-
-    const app = createApp(baseConfig, {
-      encryptionKey: generateEncryptionKey(),
-      fetchImpl: mockFetch as unknown as typeof fetch,
-    });
-
-    const authRes = await app.request("/api/auth/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "mock-live-token", remember: false }),
-    });
-    const cookieHeader = extractCookiePair(authRes.headers.get("set-cookie"));
-
-    const res = await app.request("/api/accounts", {
-      headers: { Cookie: cookieHeader },
-    });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { accounts: Array<{ id: string; displayName: string }> };
-    expect(body.accounts).toHaveLength(1);
-    expect(body.accounts[0]?.id).toBe("live-1");
-    expect(body.accounts[0]?.displayName).toBe("Spending");
-  });
-
-  it("returns 401 when Up API rejects an expired live token", async () => {
-    const mockFetch = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ meta: { id: "user-1", statusEmoji: "⚡" } }), {
-          status: 200,
-        }),
-      )
-      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401 }));
-
-    const app = createApp(baseConfig, {
-      encryptionKey: generateEncryptionKey(),
-      fetchImpl: mockFetch as unknown as typeof fetch,
-    });
-
-    const authRes = await app.request("/api/auth/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "mock-expired-token", remember: false }),
-    });
-    const cookieHeader = extractCookiePair(authRes.headers.get("set-cookie"));
-
-    const res = await app.request("/api/accounts", {
-      headers: { Cookie: cookieHeader },
-    });
-    expect(res.status).toBe(401);
+    expect(statusRes.status).toBe(200);
+    expect((await statusRes.json()).authenticated).toBe(true);
   });
 });

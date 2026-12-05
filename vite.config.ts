@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
@@ -15,6 +16,18 @@ const basePath = normalizeBasePath(process.env.BASE_PATH);
 const viteBase = toViteBase(basePath);
 const apiProxyPath = withBasePath(basePath, "/api");
 const allowedHosts = resolveAllowedHosts(process.env.ALLOWED_HOSTS);
+const tlsCertPath = process.env.TLS_CERT_PATH?.trim();
+const tlsKeyPath = process.env.TLS_KEY_PATH?.trim();
+
+const httpsConfig =
+  tlsCertPath && tlsKeyPath
+    ? {
+        cert: readFileSync(tlsCertPath),
+        key: readFileSync(tlsKeyPath),
+        minVersion: "TLSv1.3" as const,
+        maxVersion: "TLSv1.3" as const,
+      }
+    : undefined;
 
 function isProxiedRequest(headers: IncomingHttpHeaders): boolean {
   return Boolean(
@@ -64,8 +77,9 @@ function subpathProxyPlugin(prefix: string): Plugin {
 
 const proxyConfig = {
   [apiProxyPath]: {
-    target: `http://127.0.0.1:${apiPort}`,
+    target: `${httpsConfig ? "https" : "http"}://127.0.0.1:${apiPort}`,
     changeOrigin: false,
+    ...(httpsConfig ? { secure: false } : {}),
   },
 };
 
@@ -81,12 +95,14 @@ export default defineConfig({
     host: "0.0.0.0",
     port: Number(process.env.CLIENT_PORT ?? 5173),
     allowedHosts,
+    ...(httpsConfig ? { https: httpsConfig } : {}),
     proxy: proxyConfig,
   },
   preview: {
     host: "0.0.0.0",
     port: Number(process.env.CLIENT_PORT ?? 5173),
     allowedHosts,
+    ...(httpsConfig ? { https: httpsConfig } : {}),
     proxy: proxyConfig,
   },
 });

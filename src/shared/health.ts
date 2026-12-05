@@ -1,9 +1,8 @@
-import type { AuthMode } from "./auth.ts";
-
-export type UpApiMode = AuthMode | "unconfigured";
+export type UpApiMode = "live" | "unconfigured";
 
 export interface HealthResponse {
   status: "ok";
+  authenticated: boolean;
   upApiMode: UpApiMode;
   tokenConfigured: boolean;
 }

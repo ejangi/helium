@@ -1,7 +1,24 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountsResponse } from "../shared/accounts.ts";
+import type { AuthStatus } from "../shared/auth.ts";
 import { App } from "./App.tsx";
+
+const startRegistrationMock = vi.fn();
+const startAuthenticationMock = vi.fn();
+
+vi.mock("@simplewebauthn/browser", () => ({
+  browserSupportsWebAuthn: () => true,
+  startRegistration: (...args: unknown[]) => startRegistrationMock(...args),
+  startAuthentication: (...args: unknown[]) => startAuthenticationMock(...args),
+  WebAuthnError: class WebAuthnError extends Error {
+    code: string;
+    constructor(message: string, code = "ERROR_GENERAL") {
+      super(message);
+      this.code = code;
+    }
+  },
+}));
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -9,6 +26,27 @@ function jsonResponse(body: unknown, status = 200): Response {
     headers: { "Content-Type": "application/json" },
   });
 }
+
+const UNAUTH_STATUS: AuthStatus = {
+  authenticated: false,
+  upConfigured: false,
+  recoveryCodesRemaining: 0,
+  needsPasskeySetup: false,
+};
+
+const AUTH_UNCONFIGURED: AuthStatus = {
+  authenticated: true,
+  upConfigured: false,
+  recoveryCodesRemaining: 10,
+  needsPasskeySetup: false,
+};
+
+const AUTH_CONNECTED: AuthStatus = {
+  authenticated: true,
+  upConfigured: true,
+  recoveryCodesRemaining: 10,
+  needsPasskeySetup: false,
+};
 
 const FULL_ACCOUNTS_RESPONSE: AccountsResponse = {
   fetchedAt: "2026-12-05T08:00:00.000Z",
@@ -61,36 +99,65 @@ describe("App", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     document.documentElement.classList.add("dark");
+    startRegistrationMock.mockReset();
+    startAuthenticationMock.mockReset();
   });
 
-  it("auto-opens settings dialog on first start, switches to demo mode, and renders grouped accounts", async () => {
+  it("shows minimal passkey auth screen without username, registers with recovery codes, and prompts for Up PAT", async () => {
+    startRegistrationMock.mockResolvedValueOnce({ id: "cred-1", response: {} });
+    const secret = "mock-client-token-xyz";
+
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(jsonResponse({ configured: false, mode: null, remember: false }))
-      .mockResolvedValueOnce(jsonResponse({ configured: true, mode: "mock", remember: true }))
+      .mockResolvedValueOnce(jsonResponse(UNAUTH_STATUS))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: "ch-1", options: { challenge: "abc" } }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          status: AUTH_UNCONFIGURED,
+          recoveryCodes: ["AAAA-BBBB-CCCC-DDDD", "EEEE-FFFF-GGGG-HHHH"],
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(AUTH_CONNECTED))
       .mockResolvedValueOnce(jsonResponse(FULL_ACCOUNTS_RESPONSE));
 
     render(<App />);
 
-    expect(
-      await screen.findByRole("heading", { name: "Connect Helium to Up Bank" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Sign in with Passkey" })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/username/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Demo/i)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Use Demo Data" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Account" }));
+
+    expect(await screen.findByText("Save your recovery codes")).toBeInTheDocument();
+    expect(screen.getByText("AAAA-BBBB-CCCC-DDDD")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "I've saved these codes" }));
+
+    const input = await screen.findByLabelText("Up Personal Access Token");
+    fireEvent.change(input, { target: { value: secret } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify & Connect" }));
 
     expect(await screen.findByTestId("account-group-up")).toBeInTheDocument();
     expect(screen.getByTestId("account-group-2up")).toBeInTheDocument();
     expect(screen.getByTestId("account-group-home-loan")).toBeInTheDocument();
     expect(screen.getByTestId("account-group-savers")).toBeInTheDocument();
-
     expect(screen.getByText("$5,500.00")).toBeInTheDocument();
     expect(within(screen.getByTestId("account-group-savers")).getByText("2Up")).toBeInTheDocument();
-    expect(fetchSpy).toHaveBeenCalledWith("/api/accounts", expect.any(Object));
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/auth/token",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ token: secret }),
+      }),
+    );
+    expect(JSON.stringify(window.localStorage)).not.toContain(secret);
+    expect(window.sessionStorage.length).toBe(0);
   });
 
   it("omits 2Up and Home Loan sections when the user only has Up and Savers", async () => {
     vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(jsonResponse({ configured: true, mode: "live", remember: true }))
+      .mockResolvedValueOnce(jsonResponse(AUTH_CONNECTED))
       .mockResolvedValueOnce(
         jsonResponse({
           fetchedAt: "2026-12-05T08:00:00.000Z",
@@ -107,38 +174,40 @@ describe("App", () => {
     expect(screen.getByText("$3,500.00")).toBeInTheDocument();
   });
 
-  it("submits token to server without saving it in localStorage or sessionStorage", async () => {
-    const secret = "mock-client-token-xyz";
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(jsonResponse({ configured: false, mode: null, remember: false }))
-      .mockResolvedValueOnce(jsonResponse({ configured: true, mode: "live", remember: false }))
-      .mockResolvedValueOnce(jsonResponse(FULL_ACCOUNTS_RESPONSE));
+  it("shows recovery setup banner after usernameless recovery-code sign-in and supports sign-out", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse(UNAUTH_STATUS))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...AUTH_CONNECTED,
+          recoveryCodesRemaining: 9,
+          needsPasskeySetup: true,
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(FULL_ACCOUNTS_RESPONSE))
+      .mockResolvedValueOnce(jsonResponse(UNAUTH_STATUS));
 
     render(<App />);
 
-    const input = await screen.findByLabelText("Up Personal Access Token");
-    fireEvent.change(input, { target: { value: secret } });
-    fireEvent.click(screen.getByRole("button", { name: "Verify & Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use a recovery code" }));
+    fireEvent.change(screen.getByLabelText("Recovery code"), {
+      target: { value: "AAAA-BBBB-CCCC-DDDD" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(await screen.findByText("Live")).toBeInTheDocument();
+    expect(
+      await screen.findByText(/signed in using a one-time recovery code/i),
+    ).toBeInTheDocument();
     expect(await screen.findByTestId("account-group-up")).toBeInTheDocument();
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/auth/token",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ token: secret, remember: false }),
-      }),
-    );
-    expect(window.localStorage.length).toBe(1);
-    expect(JSON.stringify(window.localStorage)).not.toContain(secret);
-    expect(window.sessionStorage.length).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("button", { name: "Sign in with Passkey" })).toBeInTheDocument();
   });
 
   it("defaults to dark mode, toggles to light mode, and supports refreshing accounts", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(jsonResponse({ configured: true, mode: "mock", remember: true }))
+      .mockResolvedValueOnce(jsonResponse(AUTH_CONNECTED))
       .mockResolvedValueOnce(jsonResponse(FULL_ACCOUNTS_RESPONSE))
       .mockResolvedValueOnce(jsonResponse(FULL_ACCOUNTS_RESPONSE));
 

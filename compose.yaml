@@ -6,11 +6,17 @@ services:
       - "${CLIENT_PORT:-5173}:5173"
       - "${PORT:-3001}:3001"
     environment:
-      - NODE_ENV=development
+      - NODE_ENV=${NODE_ENV:-development}
       - HOST=0.0.0.0
       - BASE_PATH=${BASE_PATH:-/}
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
-      - HELIUM_COOKIE_KEY_PATH=/data/cookie.key
+      - HELIUM_MASTER_KEY_PATH=/data/master.key
+      - HELIUM_DB_PATH=/data/helium.db
+      - HELIUM_RP_ID=${HELIUM_RP_ID:-}
+      - HELIUM_ORIGINS=${HELIUM_ORIGINS:-}
+      - TLS_CERT_PATH=${TLS_CERT_PATH:-}
+      - TLS_KEY_PATH=${TLS_KEY_PATH:-}
+      - ALLOW_INSECURE_LOCALHOST=${ALLOW_INSECURE_LOCALHOST:-}
     volumes:
       - .:/app
       - helium_node_modules:/app/node_modules

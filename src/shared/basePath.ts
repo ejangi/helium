@@ -46,3 +46,29 @@ export function resolveAllowedHosts(raw?: string | null): string[] | true {
   }
   return [...hosts];
 }
+
+export function isLocalhostName(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1";
+}
+
+export function isHostAllowed(hostname: string, allowedHosts: string[] | true): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  if (allowedHosts === true || isLocalhostName(normalized)) {
+    return true;
+  }
+
+  return allowedHosts.some((entry) => {
+    const pattern = entry.trim().toLowerCase();
+    if (!pattern) {
+      return false;
+    }
+    if (pattern.startsWith(".")) {
+      return normalized.endsWith(pattern) && normalized.length > pattern.length;
+    }
+    return normalized === pattern;
+  });
+}
