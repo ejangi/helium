@@ -1,4 +1,13 @@
-import { AlertCircle, Home, PiggyBank, RefreshCw, Settings, Users, Wallet } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronRight,
+  Home,
+  PiggyBank,
+  RefreshCw,
+  Settings,
+  Users,
+  Wallet,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,6 +28,7 @@ export interface AccountsViewProps {
   error: { message: string; isAuthError: boolean } | null;
   onRetry: () => void;
   onOpenSettings: () => void;
+  onSelectAccount?: (accountId: string) => void;
 }
 
 const GROUP_ICONS: Record<AccountGroupKey, typeof Wallet> = {
@@ -54,15 +64,27 @@ function formatUpdatedTime(isoDate: string): string | null {
   }).format(date);
 }
 
-function AccountRowCard({ account, groupKey }: { account: Account; groupKey: AccountGroupKey }) {
+function AccountRowCard({
+  account,
+  groupKey,
+  onSelect,
+}: {
+  account: Account;
+  groupKey: AccountGroupKey;
+  onSelect?: (accountId: string) => void;
+}) {
   const opened = formatOpenedDate(account.createdAt);
   const showJointBadge =
     account.ownershipType === "JOINT" && (groupKey === "savers" || groupKey === "home-loan");
 
-  return (
+  const cardBody = (
     <Card
       size="sm"
-      className="transition-colors hover:ring-primary/40"
+      className={
+        onSelect
+          ? "transition-colors group-hover:ring-primary/50 group-focus-visible:ring-2 group-focus-visible:ring-ring"
+          : "transition-colors hover:ring-primary/40"
+      }
       data-testid={`account-card-${account.id}`}
     >
       <CardContent className="flex items-center justify-between gap-4 py-1">
@@ -77,15 +99,44 @@ function AccountRowCard({ account, groupKey }: { account: Account; groupKey: Acc
           </div>
           {opened && <p className="text-xs text-muted-foreground">Opened {opened}</p>}
         </div>
-        <p className="shrink-0 text-right text-base font-semibold tracking-tight tabular-nums">
-          {formatMoney(account.balance.valueInBaseUnits, account.balance.currencyCode)}
-        </p>
+        <div className="flex shrink-0 items-center gap-2">
+          <p className="text-right text-base font-semibold tracking-tight tabular-nums">
+            {formatMoney(account.balance.valueInBaseUnits, account.balance.currencyCode)}
+          </p>
+          {onSelect && (
+            <ChevronRight
+              className="size-4 text-muted-foreground/70 transition-transform group-hover:translate-x-0.5 group-hover:text-primary"
+              aria-hidden="true"
+            />
+          )}
+        </div>
       </CardContent>
     </Card>
   );
+
+  if (!onSelect) {
+    return cardBody;
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(account.id)}
+      className="group block w-full cursor-pointer rounded-xl text-left outline-none"
+      aria-label={`View transactions for ${account.displayName}`}
+    >
+      {cardBody}
+    </button>
+  );
 }
 
-function AccountGroupSection({ group }: { group: AccountGroup }) {
+function AccountGroupSection({
+  group,
+  onSelectAccount,
+}: {
+  group: AccountGroup;
+  onSelectAccount?: (accountId: string) => void;
+}) {
   const Icon = GROUP_ICONS[group.key];
   const headingId = `account-group-${group.key}`;
   const isMultiColumn = group.accounts.length > 1;
@@ -118,7 +169,12 @@ function AccountGroupSection({ group }: { group: AccountGroup }) {
 
       <div className={isMultiColumn ? "grid gap-3 sm:grid-cols-2" : "grid gap-3"}>
         {group.accounts.map((account) => (
-          <AccountRowCard key={account.id} account={account} groupKey={group.key} />
+          <AccountRowCard
+            key={account.id}
+            account={account}
+            groupKey={group.key}
+            onSelect={onSelectAccount}
+          />
         ))}
       </div>
     </section>
@@ -160,6 +216,7 @@ export function AccountsView({
   error,
   onRetry,
   onOpenSettings,
+  onSelectAccount,
 }: AccountsViewProps) {
   if (loading && accounts.length === 0) {
     return <AccountsSkeleton />;
@@ -272,7 +329,7 @@ export function AccountsView({
 
       <div className="space-y-7">
         {groups.map((group) => (
-          <AccountGroupSection key={group.key} group={group} />
+          <AccountGroupSection key={group.key} group={group} onSelectAccount={onSelectAccount} />
         ))}
       </div>
     </div>

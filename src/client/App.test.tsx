@@ -228,4 +228,77 @@ describe("App", () => {
     expect(await screen.findByTestId("account-group-up")).toBeInTheDocument();
     expect(fetchSpy.mock.calls.filter(([url]) => url === "/api/accounts")).toHaveLength(2);
   });
+
+  it("navigates between Accounts and Activity tabs and drills down when clicking an account", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === "/api/auth/status") {
+        return jsonResponse(AUTH_CONNECTED);
+      }
+      if (url === "/api/accounts") {
+        return jsonResponse(FULL_ACCOUNTS_RESPONSE);
+      }
+      if (url === "/api/categories") {
+        return jsonResponse({ categories: [] });
+      }
+      if (url === "/api/tags") {
+        return jsonResponse({ tags: [] });
+      }
+      if (url.startsWith("/api/transactions")) {
+        return jsonResponse({
+          transactions: [
+            {
+              id: "tx-saver",
+              status: "SETTLED",
+              rawText: null,
+              description: "Monthly Interest",
+              message: null,
+              isCategorizable: false,
+              holdInfo: null,
+              roundUp: null,
+              cashback: null,
+              amount: { currencyCode: "AUD", value: "12.34", valueInBaseUnits: 1234 },
+              foreignAmount: null,
+              cardPurchaseMethod: null,
+              settledAt: "2026-12-05T00:00:00Z",
+              createdAt: "2026-12-05T00:00:00Z",
+              transactionType: "Interest",
+              note: null,
+              performingCustomer: null,
+              deepLinkUrl: null,
+              accountId: "saver-1",
+              transferAccountId: null,
+              categoryId: null,
+              parentCategoryId: null,
+              tagIds: [],
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+          scannedPages: 1,
+          fetchedAt: "2026-12-05T08:00:00.000Z",
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByTestId("account-group-savers")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Accounts" })).toHaveAttribute("aria-selected", "true");
+
+    // Click Emergency Fund saver card -> jumps to Activity scoped to saver-1
+    fireEvent.click(screen.getByRole("button", { name: "View transactions for Emergency Fund" }));
+
+    expect(await screen.findByTestId("transaction-row-tx-saver")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("scoped-account-banner")).toHaveTextContent("Emergency Fund");
+    expect(requestedUrls.some((url) => url.includes("accountId=saver-1"))).toBe(true);
+
+    // Switch back to Accounts tab
+    fireEvent.click(screen.getByRole("tab", { name: "Accounts" }));
+    expect(await screen.findByTestId("account-group-up")).toBeInTheDocument();
+  });
 });

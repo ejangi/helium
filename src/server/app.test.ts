@@ -620,4 +620,189 @@ describe("passkey auth, recovery codes, HTTPS enforcement, and per-user PAT isol
     expect(statusRes.status).toBe(200);
     expect((await statusRes.json()).authenticated).toBe(true);
   });
+
+  it("serves paginated transactions, search, single transaction, categories, and tags with auth checks", async () => {
+    const requestedUrls: string[] = [];
+    const makeTx = (id: string, description: string, rawText: string | null = null) => ({
+      type: "transactions",
+      id,
+      attributes: {
+        status: "SETTLED",
+        rawText,
+        description,
+        message: null,
+        isCategorizable: true,
+        amount: { currencyCode: "AUD", value: "-12.00", valueInBaseUnits: -1200 },
+        createdAt: "2026-12-05T03:00:00+10:00",
+        settledAt: "2026-12-05T03:05:00+10:00",
+        transactionType: "Purchase",
+      },
+      relationships: {
+        account: { data: { type: "accounts", id: "acc-1" } },
+        category: { data: { type: "categories", id: "groceries" } },
+        parentCategory: { data: { type: "categories", id: "home" } },
+        tags: { data: [{ type: "tags", id: "Weekly" }] },
+      },
+    });
+
+    const mockFetch = vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      requestedUrls.push(url.toString());
+
+      if (url.pathname.endsWith("/util/ping")) {
+        return new Response(JSON.stringify({ meta: { id: "u1", statusEmoji: "⚡" } }), {
+          status: 200,
+        });
+      }
+
+      if (url.pathname.endsWith("/categories")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                type: "categories",
+                id: "home",
+                attributes: { name: "Home" },
+                relationships: {
+                  parent: { data: null },
+                  children: { data: [{ type: "categories", id: "groceries" }] },
+                },
+              },
+              {
+                type: "categories",
+                id: "groceries",
+                attributes: { name: "Groceries" },
+                relationships: {
+                  parent: { data: { type: "categories", id: "home" } },
+                  children: { data: [] },
+                },
+              },
+            ],
+            links: { next: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname.endsWith("/tags")) {
+        return new Response(
+          JSON.stringify({
+            data: [{ type: "tags", id: "Weekly" }],
+            links: { next: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname.endsWith("/transactions/tx-detail")) {
+        return new Response(
+          JSON.stringify({ data: makeTx("tx-detail", "Corner Store", "CORNER STORE PTY") }),
+          { status: 200 },
+        );
+      }
+
+      if (url.pathname.endsWith("/transactions")) {
+        const after = url.searchParams.get("page[after]");
+        if (!after) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                makeTx("tx-1", "Woolworths"),
+                makeTx("tx-2", "Roastery Cafe", "ROASTERY MELB"),
+              ],
+              links: {
+                next: "http://127.0.0.1:9999/api/v1/transactions?page%5Bafter%5D=cursor-page-2",
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: [makeTx("tx-3", "Roastery Bakery")],
+            links: { next: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("not found", { status: 404 });
+    });
+
+    const app = createApp(baseConfig, {
+      masterKey: generateEncryptionKey(),
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      webAuthn: createFakeWebAuthn(),
+    });
+
+    // Unauthenticated request rejected
+    const unauth = await app.request("http://localhost:5173/api/transactions");
+    expect(unauth.status).toBe(401);
+
+    const user = await registerUser(app, "cred-tx-user");
+
+    // No token configured returns 409
+    const noToken = await app.request("http://localhost:5173/api/transactions", {
+      headers: { Cookie: user.cookie },
+    });
+    expect(noToken.status).toBe(409);
+
+    await app.request("http://localhost:5173/api/auth/token", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+        Cookie: user.cookie,
+      },
+      body: JSON.stringify({ token: "mock-tx-user-token" }),
+    });
+
+    // Invalid query rejected with 400
+    const badStatus = await app.request("http://localhost:5173/api/transactions?status=INVALID", {
+      headers: { Cookie: user.cookie },
+    });
+    expect(badStatus.status).toBe(400);
+
+    // Search scans across pages and returns matching transactions
+    const searchRes = await app.request(
+      "http://localhost:5173/api/transactions?accountId=acc-1&status=SETTLED&q=roastery",
+      { headers: { Cookie: user.cookie } },
+    );
+    expect(searchRes.status).toBe(200);
+    const searchBody = (await searchRes.json()) as {
+      transactions: Array<{ id: string }>;
+      nextCursor: string | null;
+      hasMore: boolean;
+      scannedPages: number;
+    };
+    expect(searchBody.transactions.map((t) => t.id)).toEqual(["tx-2", "tx-3"]);
+    expect(searchBody.scannedPages).toBe(2);
+    expect(searchBody.hasMore).toBe(false);
+    expect(searchBody.nextCursor).toBeNull();
+    expect(requestedUrls.some((u) => u.includes("/accounts/acc-1/transactions"))).toBe(true);
+
+    // Single transaction, categories, and tags
+    const [detailRes, catRes, tagRes] = await Promise.all([
+      app.request("http://localhost:5173/api/transactions/tx-detail", {
+        headers: { Cookie: user.cookie },
+      }),
+      app.request("http://localhost:5173/api/categories", {
+        headers: { Cookie: user.cookie },
+      }),
+      app.request("http://localhost:5173/api/tags", {
+        headers: { Cookie: user.cookie },
+      }),
+    ]);
+
+    expect(detailRes.status).toBe(200);
+    expect(((await detailRes.json()) as { transaction: { id: string } }).transaction.id).toBe(
+      "tx-detail",
+    );
+    expect(catRes.status).toBe(200);
+    expect(((await catRes.json()) as { categories: unknown[] }).categories).toHaveLength(2);
+    expect(tagRes.status).toBe(200);
+    expect(((await tagRes.json()) as { tags: Array<{ id: string }> }).tags).toEqual([
+      { id: "Weekly" },
+    ]);
+  });
 });

@@ -6,6 +6,7 @@ Store one concise spec per feature here (`docs/specs/<feature>.md`). Keep specs 
 
 - `docs/specs/token-settings.md` — passkey-only authentication, one-time recovery codes, per-user encrypted Up PAT storage, and HTTPS TLS 1.3 enforcement
 - `docs/specs/accounts.md` — grouped accounts list (Up, 2Up, Home Loan, Savers), balance summary, and auto-paginated `/api/accounts` endpoint
+- `docs/specs/transactions.md` — endless-scrolling Activity feed, Up API filters + paginated text search, account drill-down, and read-only transaction detail view
 
 ## Suggested Structure
 

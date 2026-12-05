@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import type { AccountsResponse } from "../shared/accounts.ts";
 import { normalizeBasePath, withBasePath } from "../shared/basePath.ts";
 import type { HealthResponse } from "../shared/health.ts";
+import type {
+  CategoriesResponse,
+  TagsResponse,
+  TransactionResponse,
+  TransactionsResponse,
+} from "../shared/transactions.ts";
 import { loadOrCreateEncryptionKey } from "./auth/crypto.ts";
 import {
   buildAuthStatus,
@@ -53,6 +59,48 @@ const addPasskeyVerifySchema = z.object({
 const saveTokenSchema = z.object({
   token: z.string().trim().min(1, "Personal access token is required"),
 });
+
+const transactionsQuerySchema = z.object({
+  accountId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,128}$/, "Invalid accountId")
+    .optional(),
+  status: z.enum(["HELD", "SETTLED"]).optional(),
+  category: z.string().trim().min(1).max(128).optional(),
+  tag: z.string().trim().min(1).max(128).optional(),
+  since: z.iso.datetime({ offset: true }).optional(),
+  until: z.iso.datetime({ offset: true }).optional(),
+  q: z.string().trim().max(120).optional(),
+  cursor: z.string().min(1).max(1024).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+});
+
+function nonEmptyQueryParam(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function handleUpApiError(c: Context, error: unknown, fallbackMessage: string): Response {
+  if (error instanceof LiveApiBlockedError) {
+    return c.json({ error: error.message }, 403);
+  }
+  if (error instanceof UpApiError) {
+    if (error.status === 401 || error.status === 403) {
+      return c.json({ error: "Up rejected your token. Open Settings to reconnect." }, 401);
+    }
+    if (error.status === 400) {
+      return c.json({ error: redactUpTokens(error.message) }, 400);
+    }
+    if (error.status === 404) {
+      return c.json({ error: "Requested Up Bank resource was not found." }, 404);
+    }
+    return c.json({ error: redactUpTokens(error.message) }, 502);
+  }
+  return c.json({ error: fallbackMessage }, 502);
+}
 
 export interface CreateAppOptions {
   masterKey?: Buffer;
@@ -581,41 +629,135 @@ export function createApp(config: AppConfig, options: CreateAppOptions = {}): Ho
     return c.json(buildAuthStatus(updatedSession, store));
   });
 
-  api.get("/accounts", async (c) => {
+  function resolveUserUpClient(c: Context): { upClient: UpClient } | { response: Response } {
     const auth = readAuthenticatedSession(c, store);
     if (!auth) {
-      return c.json({ error: "Authentication required." }, 401);
+      return { response: c.json({ error: "Authentication required." }, 401) };
     }
 
     const token = store.getUserUpToken(auth.session.userId, masterKey);
     if (!token) {
-      return c.json({ error: "Up Bank Personal Access Token not configured." }, 409);
+      return { response: c.json({ error: "Up Bank Personal Access Token not configured." }, 409) };
     }
 
-    const upClient = new UpClient({
-      baseUrl: config.upApiBaseUrl,
-      token,
-      fetchImpl: options.fetchImpl,
-    });
+    return {
+      upClient: new UpClient({
+        baseUrl: config.upApiBaseUrl,
+        token,
+        fetchImpl: options.fetchImpl,
+      }),
+    };
+  }
+
+  api.get("/accounts", async (c) => {
+    const resolved = resolveUserUpClient(c);
+    if ("response" in resolved) {
+      return resolved.response;
+    }
 
     try {
-      const accounts = await upClient.listAccounts();
+      const accounts = await resolved.upClient.listAccounts();
       const body: AccountsResponse = {
         accounts,
         fetchedAt: new Date().toISOString(),
       };
       return c.json(body);
     } catch (error) {
-      if (error instanceof LiveApiBlockedError) {
-        return c.json({ error: error.message }, 403);
-      }
-      if (error instanceof UpApiError) {
-        if (error.status === 401 || error.status === 403) {
-          return c.json({ error: "Up rejected your token. Open Settings to reconnect." }, 401);
-        }
-        return c.json({ error: redactUpTokens(error.message) }, 502);
-      }
-      return c.json({ error: "Unable to load accounts from the Up Bank API." }, 502);
+      return handleUpApiError(c, error, "Unable to load accounts from the Up Bank API.");
+    }
+  });
+
+  api.get("/transactions", async (c) => {
+    const resolved = resolveUserUpClient(c);
+    if ("response" in resolved) {
+      return resolved.response;
+    }
+
+    const rawQuery = {
+      accountId: nonEmptyQueryParam(c.req.query("accountId")),
+      status: nonEmptyQueryParam(c.req.query("status")),
+      category: nonEmptyQueryParam(c.req.query("category")),
+      tag: nonEmptyQueryParam(c.req.query("tag")),
+      since: nonEmptyQueryParam(c.req.query("since")),
+      until: nonEmptyQueryParam(c.req.query("until")),
+      q: nonEmptyQueryParam(c.req.query("q")),
+      cursor: nonEmptyQueryParam(c.req.query("cursor")),
+      pageSize: nonEmptyQueryParam(c.req.query("pageSize")),
+    };
+
+    const parsed = transactionsQuerySchema.safeParse(rawQuery);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message ?? "Invalid transactions query parameters." },
+        400,
+      );
+    }
+
+    try {
+      const page = await resolved.upClient.listTransactions({
+        accountId: parsed.data.accountId,
+        status: parsed.data.status,
+        category: parsed.data.category,
+        tag: parsed.data.tag,
+        since: parsed.data.since,
+        until: parsed.data.until,
+        query: parsed.data.q,
+        cursor: parsed.data.cursor,
+        pageSize: parsed.data.pageSize,
+      });
+      const body: TransactionsResponse = {
+        ...page,
+        fetchedAt: new Date().toISOString(),
+      };
+      return c.json(body);
+    } catch (error) {
+      return handleUpApiError(c, error, "Unable to load transactions from the Up Bank API.");
+    }
+  });
+
+  api.get("/transactions/:id", async (c) => {
+    const resolved = resolveUserUpClient(c);
+    if ("response" in resolved) {
+      return resolved.response;
+    }
+
+    const transactionId = c.req.param("id");
+    try {
+      const transaction = await resolved.upClient.getTransaction(transactionId);
+      const body: TransactionResponse = { transaction };
+      return c.json(body);
+    } catch (error) {
+      return handleUpApiError(c, error, "Unable to load transaction from the Up Bank API.");
+    }
+  });
+
+  api.get("/categories", async (c) => {
+    const resolved = resolveUserUpClient(c);
+    if ("response" in resolved) {
+      return resolved.response;
+    }
+
+    try {
+      const categories = await resolved.upClient.listCategories();
+      const body: CategoriesResponse = { categories };
+      return c.json(body);
+    } catch (error) {
+      return handleUpApiError(c, error, "Unable to load categories from the Up Bank API.");
+    }
+  });
+
+  api.get("/tags", async (c) => {
+    const resolved = resolveUserUpClient(c);
+    if ("response" in resolved) {
+      return resolved.response;
+    }
+
+    try {
+      const tags = await resolved.upClient.listTags();
+      const body: TagsResponse = { tags };
+      return c.json(body);
+    } catch (error) {
+      return handleUpApiError(c, error, "Unable to load tags from the Up Bank API.");
     }
   });
 

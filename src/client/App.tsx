@@ -1,4 +1,12 @@
-import { KeyRound, LogOut, RefreshCw, Settings, ShieldAlert } from "lucide-react";
+import {
+  ArrowLeftRight,
+  KeyRound,
+  LogOut,
+  RefreshCw,
+  Settings,
+  ShieldAlert,
+  Wallet,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AccountsView } from "@/components/AccountsView";
 import { AuthScreen } from "@/components/AuthScreen";
@@ -6,12 +14,15 @@ import { HeliumLogo } from "@/components/HeliumLogo";
 import { RecoveryCodesDialog } from "@/components/RecoveryCodesDialog";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { TransactionsView } from "@/components/TransactionsView";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiPath } from "@/lib/api";
 import type { Account, AccountsResponse } from "../shared/accounts.ts";
 import type { AuthStatus } from "../shared/auth.ts";
+
+type ActiveView = "accounts" | "activity";
 
 const INITIAL_AUTH: AuthStatus = {
   authenticated: false,
@@ -32,6 +43,11 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("up");
   const [pendingRecoveryCodes, setPendingRecoveryCodes] = useState<string[] | null>(null);
+
+  const [activeView, setActiveView] = useState<ActiveView>("accounts");
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const [transactionsRefreshSeq, setTransactionsRefreshSeq] = useState(0);
+  const [transactionsBusy, setTransactionsBusy] = useState(false);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
@@ -157,11 +173,15 @@ export function App() {
     if (tokenChanged) {
       setAccounts([]);
       setFetchedAt(null);
+      setActiveView("accounts");
+      setSelectedAccountId(null);
+      setTransactionsBusy(false);
     }
     setAccountsError(null);
     setAuthStatus(next);
     if (next.authenticated && next.upConfigured) {
       setAccountsTrigger((prev) => ({ seq: prev.seq + 1, silent: !tokenChanged }));
+      setTransactionsRefreshSeq((seq) => seq + 1);
     }
   }
 
@@ -171,6 +191,9 @@ export function App() {
     } finally {
       setSettingsOpen(false);
       setPendingRecoveryCodes(null);
+      setActiveView("accounts");
+      setSelectedAccountId(null);
+      setTransactionsBusy(false);
       setAccounts([]);
       setFetchedAt(null);
       setAccountsError(null);
@@ -179,7 +202,16 @@ export function App() {
   }
 
   function handleRefresh(): void {
+    if (activeView === "activity") {
+      setTransactionsRefreshSeq((seq) => seq + 1);
+      return;
+    }
     setAccountsTrigger((prev) => ({ seq: prev.seq + 1, silent: true }));
+  }
+
+  function handleSelectAccount(accountId: string): void {
+    setSelectedAccountId(accountId);
+    setActiveView("activity");
   }
 
   if (authError) {
@@ -214,37 +246,74 @@ export function App() {
   }
 
   const isBusyLoadingAccounts = accountsLoading || accountsRefreshing;
+  const isRefreshBusy = activeView === "activity" ? transactionsBusy : isBusyLoadingAccounts;
+  const refreshLabel = activeView === "activity" ? "Refresh transactions" : "Refresh accounts";
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-4xl flex-col gap-8 px-4 py-8 sm:px-6 sm:py-10">
-      <header className="flex items-center justify-between gap-4 border-b pb-6">
-        <div className="flex items-center gap-3.5">
-          <HeliumLogo size={44} className="shrink-0" />
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-semibold tracking-tight">Helium</h1>
-              {authStatus.upConfigured && (
-                <Badge variant="default" className="text-[11px]">
-                  Connected
-                </Badge>
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground">Up Bank Accounts</p>
+    <main className="mx-auto flex min-h-screen max-w-4xl flex-col gap-5 px-4 py-4 sm:px-6 sm:py-6">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+        <div className="flex items-center gap-2.5">
+          <HeliumLogo size={36} className="shrink-0" />
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight">Helium</h1>
+            {authStatus.upConfigured && (
+              <Badge variant="default" className="hidden text-[11px] sm:inline-flex">
+                Connected
+              </Badge>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        {authStatus.upConfigured && (
+          <nav
+            aria-label="Primary"
+            className="order-3 flex w-full rounded-lg bg-muted/70 p-0.5 ring-1 ring-border sm:order-2 sm:w-auto"
+          >
+            <div role="tablist" className="grid w-full grid-cols-2 gap-0.5 sm:flex sm:w-auto">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === "accounts"}
+                onClick={() => setActiveView("accounts")}
+                className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium transition-colors ${
+                  activeView === "accounts"
+                    ? "bg-card text-foreground shadow-xs ring-1 ring-border"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Wallet className="size-3.5" aria-hidden="true" />
+                Accounts
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === "activity"}
+                onClick={() => setActiveView("activity")}
+                className={`inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium transition-colors ${
+                  activeView === "activity"
+                    ? "bg-card text-foreground shadow-xs ring-1 ring-border"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <ArrowLeftRight className="size-3.5" aria-hidden="true" />
+                Activity
+              </button>
+            </div>
+          </nav>
+        )}
+
+        <div className="order-2 flex items-center gap-1.5 sm:order-3">
           {authStatus.upConfigured && (
             <Button
               type="button"
               variant="outline"
               size="icon"
               onClick={handleRefresh}
-              disabled={isBusyLoadingAccounts}
-              aria-label="Refresh accounts"
-              title="Refresh accounts"
+              disabled={isRefreshBusy}
+              aria-label={refreshLabel}
+              title={refreshLabel}
             >
-              <RefreshCw className={`size-4 ${isBusyLoadingAccounts ? "animate-spin" : ""}`} />
+              <RefreshCw className={`size-4 ${isRefreshBusy ? "animate-spin" : ""}`} />
             </Button>
           )}
           <Button
@@ -289,15 +358,27 @@ export function App() {
       )}
 
       {authStatus.upConfigured ? (
-        <AccountsView
-          accounts={accounts}
-          fetchedAt={fetchedAt}
-          loading={accountsLoading}
-          refreshing={accountsRefreshing}
-          error={accountsError}
-          onRetry={handleRefresh}
-          onOpenSettings={() => openSettings("up")}
-        />
+        activeView === "accounts" ? (
+          <AccountsView
+            accounts={accounts}
+            fetchedAt={fetchedAt}
+            loading={accountsLoading}
+            refreshing={accountsRefreshing}
+            error={accountsError}
+            onRetry={handleRefresh}
+            onOpenSettings={() => openSettings("up")}
+            onSelectAccount={handleSelectAccount}
+          />
+        ) : (
+          <TransactionsView
+            accounts={accounts}
+            selectedAccountId={selectedAccountId}
+            onSelectAccountId={setSelectedAccountId}
+            refreshSeq={transactionsRefreshSeq}
+            onBusyChange={setTransactionsBusy}
+            onOpenSettings={() => openSettings("up")}
+          />
+        )
       ) : (
         <Card className="mx-auto my-auto max-w-md">
           <CardHeader>
