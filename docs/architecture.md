@@ -5,7 +5,7 @@
 - **Language:** TypeScript 7 (`tsc --noEmit` for typechecking)
 - **Runtime:** Node 24 + `pnpm`, containerized via Docker Compose (`node:24-slim`)
 - **Server (BFF):** Hono (`src/server/`) on port `3001`
-- **Client:** React 19 + Vite 8 + Tailwind CSS v4 (`src/client/`) on port `5173` (proxies `/api/*` to `:3001`)
+- **Client:** React 19 + Vite 8 + Tailwind CSS v4 + shadcn/ui (Base UI, Lucide) (`src/client/`) on port `5173` (proxies `/api/*` to `:3001`)
 - **Tooling:** Biome (lint + format), Vitest + Testing Library + happy-dom (tests), Zod (validation)
 
 ## Directory Layout

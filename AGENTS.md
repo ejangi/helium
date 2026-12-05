@@ -38,6 +38,7 @@ docker compose run --rm app pnpm add <pkg>      # Install a dependency
 ## Docs Map
 
 - `docs/architecture.md` — stack, directory layout, BFF token boundary
+- `docs/brand.md` — shadcn/ui (Base UI), Up Bank theme tokens, and Helium logo
 - `docs/up-api.md` — Up Bank API v1 auth, endpoints, limitations
 - `docs/testing-safety.md` — defense-in-depth guards preventing live API calls in tests
 - `docs/specs/` — feature specifications

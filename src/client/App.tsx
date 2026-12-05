@@ -1,4 +1,8 @@
 import { useEffect, useState } from "react";
+import { HeliumLogo } from "@/components/HeliumLogo";
+import { ThemeToggle } from "@/components/ThemeToggle";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { HealthResponse } from "../shared/health.ts";
 
 export function App() {
@@ -30,44 +34,57 @@ export function App() {
 
   return (
     <main className="mx-auto flex min-h-screen max-w-2xl flex-col justify-center gap-6 px-6 py-16">
-      <header className="space-y-2">
-        <p className="text-xs font-semibold tracking-widest text-amber-400 uppercase">Helium</p>
-        <h1 className="text-3xl font-semibold tracking-tight text-zinc-50">
-          Up Bank Web Interface
-        </h1>
-        <p className="text-sm text-zinc-400">
-          Environment ready. Add specs in <code className="text-zinc-200">docs/specs/</code> to
-          start building features.
-        </p>
+      <header className="flex items-start justify-between gap-4">
+        <div className="flex items-start gap-4">
+          <HeliumLogo size={56} className="shrink-0" />
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold tracking-widest text-primary uppercase">Helium</p>
+            <h1 className="text-3xl font-semibold tracking-tight">Up Bank Web Interface</h1>
+            <p className="text-sm text-muted-foreground">
+              Environment ready. Add specs in <code className="text-primary">docs/specs/</code> to
+              start building features.
+            </p>
+          </div>
+        </div>
+        <ThemeToggle />
       </header>
 
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-        <h2 className="text-sm font-medium text-zinc-300">Server Status</h2>
-        {error ? (
-          <p className="mt-2 text-sm text-rose-400" role="alert">
-            {error}
-          </p>
-        ) : health ? (
-          <dl className="mt-3 grid grid-cols-3 gap-4 text-sm">
-            <div>
-              <dt className="text-zinc-500">API</dt>
-              <dd className="font-medium text-emerald-400">{health.status}</dd>
-            </div>
-            <div>
-              <dt className="text-zinc-500">Up API Mode</dt>
-              <dd className="font-medium text-zinc-100">{health.upApiMode}</dd>
-            </div>
-            <div>
-              <dt className="text-zinc-500">Token</dt>
-              <dd className="font-medium text-zinc-100">
-                {health.tokenConfigured ? "Configured" : "Not set"}
-              </dd>
-            </div>
-          </dl>
-        ) : (
-          <p className="mt-2 text-sm text-zinc-500">Connecting to API...</p>
-        )}
-      </section>
+      <Card>
+        <CardHeader>
+          <CardTitle>Server Status</CardTitle>
+          <CardDescription>Backend connection and Up API safety mode</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {error ? (
+            <p className="text-sm text-destructive" role="alert">
+              {error}
+            </p>
+          ) : health ? (
+            <dl className="grid grid-cols-3 gap-4 text-sm">
+              <div className="space-y-1">
+                <dt className="text-muted-foreground">API</dt>
+                <dd>
+                  <Badge className="bg-accent text-accent-foreground">{health.status}</Badge>
+                </dd>
+              </div>
+              <div className="space-y-1">
+                <dt className="text-muted-foreground">Up API Mode</dt>
+                <dd>
+                  <Badge variant={health.upApiMode === "live" ? "default" : "secondary"}>
+                    {health.upApiMode}
+                  </Badge>
+                </dd>
+              </div>
+              <div className="space-y-1">
+                <dt className="text-muted-foreground">Token</dt>
+                <dd className="font-medium">{health.tokenConfigured ? "Configured" : "Not set"}</dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="text-sm text-muted-foreground">Connecting to API...</p>
+          )}
+        </CardContent>
+      </Card>
     </main>
   );
 }
