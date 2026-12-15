@@ -24,6 +24,14 @@ Helium is a TypeScript 7 web app (React + Vite client, Hono Node server) for the
 - Route all Up API HTTP calls through `src/server/up/client.ts` so test/live guards and token redaction always run.
 - Up API v1 does not currently support programmatic money transfers; see `docs/up-api.md`.
 
+## Dependencies & Containers
+
+- **pnpm only (via Docker).** Never run `npm`/`npx`, create `package-lock.json`, install a host `node_modules/`, or hand-edit `pnpm-lock.yaml`.
+- Both `app` and `test` share the `helium_node_modules` volume:
+  - Use `docker compose run --rm app ...` for network/dependency commands (`install`, `add`, `update`, `audit`, `outdated`).
+  - Use `docker compose run --rm test ...` for offline verification (`check`, `typecheck`, `lint`, `test`). Never bypass `network_mode: none` on `test`.
+- After dependency changes, run `docker compose run --rm test pnpm check`. Do not treat test passes as valid if pnpm warns `node_modules` is out of sync with `pnpm-lock.yaml` (re-sync via `app pnpm install` first).
+
 ## Commands
 
 Run via Docker Compose from repo root:
@@ -35,7 +43,11 @@ docker compose run --rm test pnpm typecheck     # TypeScript 7 (tsc --noEmit)
 docker compose run --rm test pnpm lint          # Biome check
 docker compose run --rm test pnpm lint:fix      # Biome auto-fix & format
 docker compose run --rm test pnpm test          # Vitest
+docker compose run --rm app pnpm install        # Sync lockfile & container node_modules
 docker compose run --rm app pnpm add <pkg>      # Install a dependency
+docker compose run --rm app pnpm update         # Update dependencies
+docker compose run --rm app pnpm audit          # Security audit (needs network)
+docker compose run --rm app pnpm outdated       # Check outdated packages
 ```
 
 ## Docs Map
