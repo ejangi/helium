@@ -5,7 +5,7 @@ Helium is a TypeScript 7 web app (React + Vite client, Hono Node server) for the
 ## Documentation & Context
 
 - Keep persistent cross-session specs, architecture, and domain context in `docs/`.
-- **Keep docs concise.** Update existing files in place, delete stale notes, and avoid verbose prose or session logs.
+- **Keep docs concise.** Update existing files in place, delete stale notes, and avoid verbose prose or session logs. Do not create one-off upgrade, audit, or task-summary files in `docs/` — put summaries in your final reply instead.
 - `README.md` is for humans (quick local setup and commands).
 - Read relevant `docs/` files before changing code; update them only when architecture, contracts, or specs change.
 
@@ -26,19 +26,21 @@ Helium is a TypeScript 7 web app (React + Vite client, Hono Node server) for the
 
 ## Dependencies & Containers
 
-- **pnpm only (via Docker).** Never run `npm`/`npx`, create `package-lock.json`, install a host `node_modules/`, or hand-edit `pnpm-lock.yaml`.
+- **pnpm only (via Docker).** Never run `pnpm`, `node`, `npm`, `npx`, or `sudo` directly on the host — run all `pnpm` commands through `docker compose run --rm app|test ...`. Never create `package-lock.json`, install a host `node_modules/`, hand-edit or delete `pnpm-lock.yaml`, or add transitive dependencies directly to `dependencies` to work around audit/sync issues.
 - Both `app` and `test` share the `helium_node_modules` volume:
   - Use `docker compose run --rm app ...` for network/dependency commands (`install`, `add`, `update`, `audit`, `outdated`).
-  - Use `docker compose run --rm test ...` for offline verification (`check`, `typecheck`, `lint`, `test`). Never bypass `network_mode: none` on `test`.
-- After dependency changes, run `docker compose run --rm test pnpm check`. Do not treat test passes as valid if pnpm warns `node_modules` is out of sync with `pnpm-lock.yaml` (re-sync via `app pnpm install` first).
+  - Use `docker compose run --rm test ...` for offline verification (`check`, `typecheck`, `lint`, `test`, `build`). Never bypass `network_mode: none` on `test`.
+- **Never bypass dependency sync checks** (do not set `VERIFY_DEPS_BEFORE_RUN=false` or `verifyDepsBeforeRun: false`, and do not treat test passes as valid if pnpm warns `node_modules` is out of sync). After any `package.json` edit or major upgrade (`app pnpm add <pkg>@latest`), run `docker compose run --rm app pnpm install` before running `test`.
+- For package audits/updates: run both `app pnpm outdated` and `app pnpm audit`, sync via `app pnpm install` (update `biome.json` `$schema` if `@biomejs/biome` changes), then verify with `test pnpm check` and `test pnpm build`.
 
 ## Commands
 
-Run via Docker Compose from repo root:
+Run via Docker Compose from repo root. **Final gate:** always run `docker compose run --rm test pnpm check` after your last file edit (including docs and JSON files), and never report success with a failing check.
 
 ```bash
 docker compose up                               # Dev server (UI :5173, API :3001)
 docker compose run --rm test pnpm check         # Typecheck + lint + test
+docker compose run --rm test pnpm build         # Production Vite bundle check
 docker compose run --rm test pnpm typecheck     # TypeScript 7 (tsc --noEmit)
 docker compose run --rm test pnpm lint          # Biome check
 docker compose run --rm test pnpm lint:fix      # Biome auto-fix & format
